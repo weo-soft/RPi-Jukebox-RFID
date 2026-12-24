@@ -11,21 +11,29 @@
 # To install without questions, pass an answer file written by an earlier installation
 # cd; bash <(wget -qO- https://raw.githubusercontent.com/MiczFlor/RPi-Jukebox-RFID/future3/main/installation/install-jukebox.sh) --config ~/phoniebox.conf
 #
+# Or supply the options as environment variables and use --non-interactive
+# cd; NON_INTERACTIVE=true ENABLE_RFID_READER=false bash <(wget -qO- https://raw.githubusercontent.com/MiczFlor/RPi-Jukebox-RFID/future3/main/installation/install-jukebox.sh)
+#
 # The installer dialogs use UTF-8 symbols when the terminal supports them
 TERMINAL_LOCALE="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
 export LC_ALL=C
 
 ANSWER_FILE=""
+INSTALL_CONFIG_FILE="${INSTALL_CONFIG_FILE:-}"
+NON_INTERACTIVE="${NON_INTERACTIVE:-false}"
 
 _usage() {
-    echo "Usage: install-jukebox.sh [--config FILE]
+    echo "Usage: install-jukebox.sh [--config FILE] [--non-interactive]
 
 Without options, the installer asks a few questions in dialogs.
 
   -c, --config FILE  Install with the answers in FILE and ask no questions.
-                     The installer saves the answers of each run as
-                     ~/INSTALL-<id>.conf next to the installation log.
-  -h, --help         Show this help."
+  --non-interactive  Use the options from the environment and the defaults
+                     and ask no questions.
+  -h, --help         Show this help.
+
+The interactive interview saves its answers as ~/INSTALL-<id>.conf next to
+the installation log."
 }
 
 while [[ $# -gt 0 ]]; do
@@ -36,7 +44,12 @@ while [[ $# -gt 0 ]]; do
                 exit 2
             fi
             ANSWER_FILE="$2"
+            NON_INTERACTIVE=true
             shift 2
+            ;;
+        --non-interactive)
+            NON_INTERACTIVE=true
+            shift
             ;;
         -h|--help)
             _usage
@@ -50,14 +63,19 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [[ -z "${ANSWER_FILE}" && -n "${INSTALL_CONFIG_FILE}" ]]; then
+    ANSWER_FILE="${INSTALL_CONFIG_FILE}"
+fi
+
 if [[ -n "${ANSWER_FILE}" ]]; then
     if [[ ! -f "${ANSWER_FILE}" || ! -r "${ANSWER_FILE}" ]]; then
         echo "ERROR: Cannot read the answer file '${ANSWER_FILE}'." >&2
         exit 2
     fi
+    NON_INTERACTIVE=true
     # The installer changes directories, so keep an absolute path
     ANSWER_FILE="$(cd "$(dirname "${ANSWER_FILE}")" && pwd)/$(basename "${ANSWER_FILE}")"
-elif [[ ! -t 0 ]]; then
+elif [[ "${NON_INTERACTIVE}" != "true" && ! -t 0 ]]; then
     echo "ERROR: The installer needs a terminal to ask its questions.
 Run it in a terminal or pass an answer file with --config FILE." >&2
     exit 2
@@ -66,12 +84,10 @@ fi
 # Set Repo variables if not specified when calling the script
 GIT_USER=${GIT_USER:-"MiczFlor"}
 GIT_BRANCH=${GIT_BRANCH:-"future3/main"}
+GIT_USE_SSH=${GIT_USE_SSH:-"false"}
 
 # Constants
 GIT_REPO_NAME="RPi-Jukebox-RFID"
-GIT_URL="https://github.com/${GIT_USER}/${GIT_REPO_NAME}"
-echo GIT_BRANCH $GIT_BRANCH
-echo GIT_URL $GIT_URL
 
 CURRENT_USER="${SUDO_USER:-$(whoami)}"
 CURRENT_USER_GROUP=$(id -gn "$CURRENT_USER")
@@ -90,6 +106,9 @@ _setup_logging(){
         exec 3>&1 1>>"${INSTALLATION_LOGFILE}" 2>&1 || { echo "ERROR: Cannot create log file."; exit 1; }
     fi
     echo "Log start: ${INSTALL_ID}"
+    # Publish the log file path to the console so a headless (non-interactive)
+    # process can tail it for a detailed live log.
+    print_lc "INSTALLATION_LOGFILE=${INSTALLATION_LOGFILE}"
 }
 
 # Function to log to both console and logfile
@@ -105,8 +124,11 @@ log() {
 }
 
 # Function to run a command where the output will be logged to both console and logfile
+# Note: propagate the command's exit code via PIPESTATUS — a plain pipe to
+# 'tee' would return tee's exit status (0) and silently hide failures.
 run_and_print_lc() {
   "$@" | tee /dev/fd/3
+  return "${PIPESTATUS[0]}"
 }
 
 # Function to log to console only
@@ -140,14 +162,95 @@ Check install log for details:"
   exit 1
 }
 
+# Applies the repository and existing-installation settings of an answer file
+# before the source download. The file is read as plain text, nothing in it is
+# executed.
+_preload_answer_settings() {
+    [[ -n "${ANSWER_FILE}" ]] || return 0
+    local line key value
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
+        [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || continue
+        key="${BASH_REMATCH[1]}"
+        value="${BASH_REMATCH[2]}"
+        case "$key" in
+            EXISTING_INSTALL_ACTION|GIT_BRANCH|GIT_USER|GIT_USE_SSH)
+                if (( ${#value} >= 2 )); then
+                    if [[ "${value:0:1}" == '"' && "${value: -1}" == '"' ]]; then
+                        value="${value:1:${#value}-2}"
+                    elif [[ "${value:0:1}" == "'" && "${value: -1}" == "'" ]]; then
+                        value="${value:1:${#value}-2}"
+                    fi
+                fi
+                printf -v "$key" '%s' "$value"
+                ;;
+        esac
+    done < "$ANSWER_FILE"
+}
+
 _check_existing_installation() {
     if [[ -e "${INSTALLATION_PATH}" ]]; then
-        print_lc "
+        if [[ "${NON_INTERACTIVE:-}" != "true" ]]; then
+            print_lc "
 ############## EXISTING INSTALLATION FOUND ##############
-Rerunning the installer over an existing installation is
+Rerunning the installation over an existing installation is
 currently not supported (overwrites settings, etc).
 Please backup your 'shared' folder and manually changed
 files and run the installation on a fresh image."
+            exit 1
+        fi
+
+        print_lc "
+############## EXISTING INSTALLATION FOUND ##############
+An existing installation was found at ${INSTALLATION_PATH}."
+
+        case "${EXISTING_INSTALL_ACTION:-backup}" in
+            remove)
+                print_lc "Removing existing installation (user chose 'Remove')."
+                rm -rf "${INSTALLATION_PATH}"
+                ;;
+            backup)
+                local ts backup_dir
+                ts=$(date +%Y%m%d-%H%M%S)
+                backup_dir="${INSTALLATION_PATH}.bak-${ts}"
+                print_lc "Backing up existing installation to ${backup_dir} (user chose 'Backup')."
+                mv "${INSTALLATION_PATH}" "${backup_dir}"
+                ;;
+            *)
+                print_lc "Unknown EXISTING_INSTALL_ACTION '${EXISTING_INSTALL_ACTION}'. Aborting."
+                exit 1
+                ;;
+        esac
+    fi
+}
+
+# Fail fast on an invalid non-interactive configuration instead of
+# discovering the problem halfway through the installation (after the
+# dependencies have already been installed).
+_validate_noninteractive_config() {
+    if [[ "${NON_INTERACTIVE:-}" != "true" ]]; then
+        return 0
+    fi
+    # An answer file is validated after the source download, when its contents
+    # are loaded by the answer file reader.
+    if [[ -n "${ANSWER_FILE}" ]]; then
+        return 0
+    fi
+    # ENABLE_RFID_READER defaults to true (see 01_default_config.sh); at this
+    # point the defaults are not sourced yet, so treat an unset variable as true.
+    local enable_rfid_reader="${ENABLE_RFID_READER:-true}"
+    if [[ "$enable_rfid_reader" == true && -z "${RFID_READER_MODULE:-}" ]]; then
+        print_lc "ERROR: RFID reader is enabled (ENABLE_RFID_READER defaults to true) but no reader module was configured."
+        print_lc "In non-interactive mode set RFID_READER_MODULE in your environment,"
+        print_lc "or disable the reader setup with ENABLE_RFID_READER=false."
+        exit 1
+    fi
+    # The dependency-handling mode must not prompt in non-interactive mode,
+    # so 'query' is not allowed (it would block on a read prompt).
+    if [[ -n "${RFID_READER_DEPS:-}" && "${RFID_READER_DEPS}" != "auto" && "${RFID_READER_DEPS}" != "no" ]]; then
+        print_lc "ERROR: RFID_READER_DEPS must be 'auto' or 'no' in non-interactive mode (got '${RFID_READER_DEPS}')."
+        print_lc "'query' would prompt for confirmation and is therefore not allowed."
         exit 1
     fi
 }
@@ -189,6 +292,17 @@ _load_sources() {
 
 ### SETUP LOGGING
 _setup_logging
+
+### APPLY ANSWER FILE SETTINGS NEEDED BEFORE THE DOWNLOAD
+_preload_answer_settings
+GIT_URL="https://github.com/${GIT_USER}/${GIT_REPO_NAME}"
+
+# Echo the effective repo (after any answer file override) for log clarity.
+echo GIT_BRANCH $GIT_BRANCH
+echo GIT_URL $GIT_URL
+
+### VALIDATE NON-INTERACTIVE CONFIG
+_validate_noninteractive_config
 
 ### CHECK PREREQUISITE
 _check_existing_installation
