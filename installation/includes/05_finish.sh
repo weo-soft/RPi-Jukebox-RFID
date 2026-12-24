@@ -23,7 +23,9 @@ Don't forget to upload files.
 "
   fi
 
-  if [[ -n "${ANSWER_FILE}" ]]; then
+  # In non-interactive mode the reboot is left to the calling process
+  # (it can send `sudo reboot` via SSH after this script finishes).
+  if [[ "${NON_INTERACTIVE:-}" == "true" || -n "${ANSWER_FILE}" ]]; then
     print_lc "Reboot to start the Phoniebox: sudo reboot"
     log "DONE: finish"
     exit

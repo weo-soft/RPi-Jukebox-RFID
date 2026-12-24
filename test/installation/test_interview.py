@@ -7,8 +7,9 @@ CLIENT_ID = '0123456789abcdef0123456789abcdef'
 
 ANSWER_KEYS = [
     'DISABLE_BLUETOOTH', 'DISABLE_ONBOARD_AUDIO', 'ENABLE_AUTOHOTSPOT', 'ENABLE_KIOSK_MODE',
-    'ENABLE_MPD_OVERWRITE_INSTALL', 'ENABLE_RFID_READER', 'ENABLE_SAMBA', 'ENABLE_STATIC_IP',
-    'ENABLE_WEBAPP', 'SETUP_SPOTIFY', 'UPDATE_RASPI_OS', 'AUTOHOTSPOT_COUNTRYCODE',
+    'ENABLE_JELLYFIN', 'ENABLE_MCP23017', 'ENABLE_MPD_OVERWRITE_INSTALL', 'ENABLE_RFID_READER',
+    'ENABLE_SAMBA', 'ENABLE_STATIC_IP', 'ENABLE_WEBAPP', 'SETUP_SPOTIFY', 'UPDATE_RASPI_OS',
+    'AUTOHOTSPOT_COUNTRYCODE', 'MCP23017_ADDRESS', 'MCP23017_I2C_BUS',
     'AUTOHOTSPOT_PASSWORD', 'AUTOHOTSPOT_SSID', 'HIFIBERRY_BOARD', 'RFID_READER_MODULE',
     'SPOTIFY_CLIENT_ID', 'SPOTIFY_DEVICE_NAME', 'SPOTIFY_SOLOIST_API_KEY',
 ]
@@ -256,3 +257,25 @@ def test_small_terminal_stops_before_installing(run_installer, dialogs, tmp_path
     assert 'The terminal is too small (60x18)' in result.stdout
     assert not download.exists()
     assert dialogs.calls() == []
+
+
+def test_extras_offer_jellyfin_and_mcp23017(run_installer, dialogs):
+    answers = interview(
+        run_installer, dialogs,
+        (0, 'custom'),
+        (0, 'onboard'),
+        (0, 'none'),
+        (0, ''),
+        (0, 'webapp\\njellyfin\\nmcp23017'),
+        (0, '0x21'),
+        (0, '2'),
+        (0, 'Install'),
+    )
+
+    assert answers['ENABLE_JELLYFIN'] == 'true'
+    assert answers['ENABLE_MCP23017'] == 'true'
+    assert answers['MCP23017_ADDRESS'] == '0x21'
+    assert answers['MCP23017_I2C_BUS'] == '2'
+    checklist = dialogs.calls()[4]
+    assert any('jellyfin' in item for item in checklist)
+    assert any('mcp23017' in item for item in checklist)

@@ -74,7 +74,7 @@ def test_rfid_reader_setup_is_postponed_for_answer_file_installs(tmp_path):
     code = '''
 INSTALLATION_PATH=/home/pi/RPi-Jukebox-RFID
 ENABLE_RFID_READER=true
-RFID_READER_MODULE=generic_usb
+RFID_READER_MODULE=""
 ANSWER_FILE=/home/pi/phoniebox.conf
 FIN_MESSAGE=""
 setup_rfid_reader
@@ -85,5 +85,22 @@ printf '%b\n' "$FIN_MESSAGE"
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'RUN' not in result.stdout
     assert 'systemctl --user stop jukebox-daemon' in result.stdout
-    assert ('/home/pi/RPi-Jukebox-RFID/installation/components/setup_rfid_reader.sh '
-            '--reader generic_usb') in result.stdout
+    assert '/home/pi/RPi-Jukebox-RFID/installation/components/setup_rfid_reader.sh' in result.stdout
+
+
+def test_rfid_reader_setup_uses_the_module_and_parameters_from_the_answer_file(tmp_path):
+    code = '''
+INSTALLATION_PATH=/home/pi/RPi-Jukebox-RFID
+ENABLE_RFID_READER=true
+RFID_READER_MODULE=generic_nfcpy
+RFID_READER_DEPS=no
+RFID_READER_PARAMS="device_path=usb:072f:2200"
+NON_INTERACTIVE=true
+ANSWER_FILE=/home/pi/phoniebox.conf
+setup_rfid_reader
+'''
+    result = run('setup_rfid_reader.sh', code, tmp_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ('RUN /home/pi/RPi-Jukebox-RFID/installation/components/setup_rfid_reader.sh '
+            '--reader generic_nfcpy --deps no --force --params device_path=usb:072f:2200') in result.stdout

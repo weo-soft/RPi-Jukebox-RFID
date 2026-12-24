@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # Answer files hold the installation choices as KEY=value lines.
-# The interview writes one for every installation and
+# The interview writes one for every interactive installation and
 # 'install-jukebox.sh --config FILE' installs from one without asking.
 # Values are read as plain text. Nothing in the file is executed.
 
@@ -11,7 +11,9 @@ ANSWER_BOOLEAN_KEYS=(
   DISABLE_BOOT_SCREEN
   DISABLE_ONBOARD_AUDIO
   ENABLE_AUTOHOTSPOT
+  ENABLE_JELLYFIN
   ENABLE_KIOSK_MODE
+  ENABLE_MCP23017
   ENABLE_MPD_OVERWRITE_INSTALL
   ENABLE_RFID_READER
   ENABLE_SAMBA
@@ -25,12 +27,29 @@ ANSWER_TEXT_KEYS=(
   AUTOHOTSPOT_COUNTRYCODE
   AUTOHOTSPOT_PASSWORD
   AUTOHOTSPOT_SSID
+  ENABLE_WEBAPP_PROD_DOWNLOAD
   HIFIBERRY_BOARD
+  JELLYFIN_HOST
+  JELLYFIN_PASSWORD
+  JELLYFIN_USERNAME
+  MCP23017_ADDRESS
+  MCP23017_I2C_BUS
+  RFID_READER_DEPS
   RFID_READER_MODULE
+  RFID_READER_PARAMS
   SPOTIFY_CLIENT_ID
   SPOTIFY_DEVICE_NAME
   SPOTIFY_REDIRECT_URI
   SPOTIFY_SOLOIST_API_KEY_FILE
+)
+
+# Repository and existing-installation settings are applied before the source
+# is downloaded, so the answer file loader accepts them as well.
+ANSWER_PRELOAD_KEYS=(
+  EXISTING_INSTALL_ACTION
+  GIT_BRANCH
+  GIT_USER
+  GIT_USE_SSH
 )
 
 # Choices as "value label" pairs, shared by the interview and the validation
@@ -119,6 +138,36 @@ is_valid_soloist_api_key() {
   [[ -n "$1" && ! "$1" =~ [[:space:]] ]]
 }
 
+is_valid_mcp23017_address() {
+  local numeric
+  if [[ "$1" =~ ^0[xX][0-9a-fA-F]{1,2}$ ]]; then
+    numeric=$(( $1 ))
+  elif [[ "$1" =~ ^[0-9]{1,3}$ ]]; then
+    numeric=$(( 10#$1 ))
+  else
+    return 1
+  fi
+  (( numeric >= 32 && numeric <= 39 ))
+}
+
+is_valid_i2c_bus() {
+  [[ "$1" =~ ^[0-6]$ ]]
+}
+
+# Removes one pair of matching quotes around a value. Nothing is expanded or
+# executed; the rest of the value is kept as written.
+answer_value_text() {
+  local value="$1"
+  if (( ${#value} >= 2 )); then
+    if [[ "${value:0:1}" == '"' && "${value: -1}" == '"' ]]; then
+      value="${value:1:${#value}-2}"
+    elif [[ "${value:0:1}" == "'" && "${value: -1}" == "'" ]]; then
+      value="${value:1:${#value}-2}"
+    fi
+  fi
+  printf '%s' "$value"
+}
+
 # Prints one line per problem and fails if the answers cannot be installed
 validate_answers() {
   local key problems=()
@@ -150,9 +199,41 @@ validate_answers() {
   if [[ -n "$RFID_READER_MODULE" ]] && ! is_valid_choice RFID_READER_CHOICES "$RFID_READER_MODULE"; then
     problems+=("RFID_READER_MODULE '${RFID_READER_MODULE}' is unknown. Use one of: $(_choice_values RFID_READER_CHOICES | paste -sd ' ' -).")
   fi
+  if [[ "$RFID_READER_DEPS" != "auto" && "$RFID_READER_DEPS" != "no" ]] \
+      && [[ "$RFID_READER_DEPS" != "query" || "${NON_INTERACTIVE:-}" == "true" ]]; then
+    problems+=("RFID_READER_DEPS must be 'auto' or 'no'.")
+  fi
+
+  if [[ "$ENABLE_WEBAPP_PROD_DOWNLOAD" != "release-only" \
+      && "$ENABLE_WEBAPP_PROD_DOWNLOAD" != "true" \
+      && "$ENABLE_WEBAPP_PROD_DOWNLOAD" != "false" ]]; then
+    problems+=("ENABLE_WEBAPP_PROD_DOWNLOAD must be 'release-only', 'true' or 'false'.")
+  fi
+
+  if [[ "$ENABLE_MCP23017" == "true" ]]; then
+    if ! is_valid_mcp23017_address "$MCP23017_ADDRESS"; then
+      problems+=("MCP23017_ADDRESS '${MCP23017_ADDRESS}' is not an MCP23017 address between 0x20 and 0x27.")
+    fi
+    if ! is_valid_i2c_bus "$MCP23017_I2C_BUS"; then
+      problems+=("MCP23017_I2C_BUS must be a number between 0 and 6.")
+    fi
+  fi
 
   if [[ "$ENABLE_KIOSK_MODE" == "true" && "$ENABLE_WEBAPP" != "true" ]]; then
     problems+=("ENABLE_KIOSK_MODE needs ENABLE_WEBAPP=true.")
+  fi
+
+  if [[ "$EXISTING_INSTALL_ACTION" != "backup" && "$EXISTING_INSTALL_ACTION" != "remove" ]]; then
+    problems+=("EXISTING_INSTALL_ACTION must be 'backup' or 'remove'.")
+  fi
+  if [[ -n "$GIT_USER" && ! "$GIT_USER" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    problems+=("GIT_USER '${GIT_USER}' is not a valid GitHub user name.")
+  fi
+  if [[ -n "$GIT_BRANCH" && ! "$GIT_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+    problems+=("GIT_BRANCH '${GIT_BRANCH}' is not a valid branch name.")
+  fi
+  if [[ "$GIT_USE_SSH" != "true" && "$GIT_USE_SSH" != "false" ]]; then
+    problems+=("GIT_USE_SSH must be 'true' or 'false'.")
   fi
 
   if [[ "$SETUP_SPOTIFY" == "true" ]]; then
@@ -190,10 +271,11 @@ load_answer_file() {
       exit_on_error "Answer file ${file}, line ${number}: expected KEY=value."
     fi
     key="${BASH_REMATCH[1]}"
-    if ! _answer_in_list "$key" "${ANSWER_BOOLEAN_KEYS[@]}" "${ANSWER_TEXT_KEYS[@]}"; then
+    if ! _answer_in_list "$key" "${ANSWER_BOOLEAN_KEYS[@]}" "${ANSWER_TEXT_KEYS[@]}" \
+        "${ANSWER_PRELOAD_KEYS[@]}"; then
       exit_on_error "Answer file ${file}, line ${number}: unknown setting '${key}'."
     fi
-    printf -v "$key" '%s' "${BASH_REMATCH[2]}"
+    printf -v "$key" '%s' "$(answer_value_text "${BASH_REMATCH[2]}")"
   done < "$file"
 
   if ! problems=$(validate_answers); then
@@ -236,7 +318,7 @@ write_answer_file() {
 log_answers() {
   local key
   for key in "${ANSWER_BOOLEAN_KEYS[@]}" "${ANSWER_TEXT_KEYS[@]}"; do
-    if [[ "$key" == "AUTOHOTSPOT_PASSWORD" ]]; then
+    if [[ "$key" == "AUTOHOTSPOT_PASSWORD" || "$key" == "JELLYFIN_PASSWORD" ]]; then
       log "${key}=(hidden)"
     else
       log "${key}=${!key}"

@@ -91,11 +91,17 @@ ${footer}" "Continue" "Back"
 
 welcome() {
   clear_c
-  if [[ -n "${ANSWER_FILE}" ]]; then
+  if [[ "${NON_INTERACTIVE:-}" == "true" || -n "${ANSWER_FILE}" ]]; then
     _welcome_banner
-    print_lc "Installing with the answers from ${ANSWER_FILE}.
+    if [[ -n "${ANSWER_FILE}" ]]; then
+      print_lc "Installing with the answers from ${ANSWER_FILE}.
 No questions will be asked.
 "
+    else
+      print_lc "Installing in non-interactive mode.
+No questions will be asked.
+"
+    fi
     return
   fi
 

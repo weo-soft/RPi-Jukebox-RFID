@@ -37,7 +37,7 @@ _default_hotspot_ssid() {
 # 12 characters without look-alikes (no l, 1, 0 or o), e.g. "k7mf-q2xa-9tde"
 _generate_hotspot_password() {
   local raw
-  raw=$(tr -dc 'a-km-np-z2-9' </dev/urandom | head -c 12)
+  raw=$(head -c 512 /dev/urandom | LC_ALL=C tr -dc 'a-km-np-z2-9' | cut -c1-12)
   printf '%s-%s-%s' "${raw:0:4}" "${raw:4:4}" "${raw:8:4}"
 }
 
@@ -276,6 +276,43 @@ The hotspot stays on and the IP address stays dynamic."
   done
 }
 
+_mcp23017_details() {
+  local field=0
+  local numeric
+  while (( field < 2 )); do
+    case $field in
+      0)
+        if ! ui_input "MCP23017 I2C address (0x20 to 0x27):" "$MCP23017_ADDRESS"; then
+          return 1
+        fi
+        UI_RESULT=${UI_RESULT,,}
+        if ! is_valid_mcp23017_address "$UI_RESULT"; then
+          ui_msg "Enter an address between 0x20 and 0x27, for example 0x20."
+          continue
+        fi
+        if [[ "$UI_RESULT" =~ ^0[xX] ]]; then
+          numeric=$(( UI_RESULT ))
+        else
+          numeric=$(( 10#$UI_RESULT ))
+        fi
+        printf -v MCP23017_ADDRESS '0x%02x' "$numeric"
+        ;;
+      1)
+        if ! ui_input "I2C bus of the MCP23017 (0 to 6):" "$MCP23017_I2C_BUS"; then
+          field=0
+          continue
+        fi
+        if ! is_valid_i2c_bus "$UI_RESULT"; then
+          ui_msg "Enter a bus number between 0 and 6."
+          continue
+        fi
+        MCP23017_I2C_BUS=$UI_RESULT
+        ;;
+    esac
+    field=$((field + 1))
+  done
+}
+
 _spotify_details() {
   local field=0
   while (( field < 5 )); do
@@ -367,6 +404,8 @@ _step_extras() {
     if _spotify_supported; then
       items+=(spotify "Spotify (Premium account, the next screens guide you)" "$(ui_onoff "$SETUP_SPOTIFY")")
     fi
+    items+=(jellyfin "Jellyfin media server (server and login are entered after the installation)" "$(ui_onoff "$ENABLE_JELLYFIN")")
+    items+=(mcp23017 "MCP23017 buttons (16 inputs on the I2C bus)" "$(ui_onoff "$ENABLE_MCP23017")")
     items+=(samba "Network folder to copy music from your computer" "$(ui_onoff "$ENABLE_SAMBA")")
     items+=(bluetooth "Keep Bluetooth on (Bluetooth speakers or buttons)" "$(ui_onoff "$keep_bluetooth")")
     items+=(update "Update the operating system first (adds 10-30 minutes)" "$(ui_onoff "$UPDATE_RASPI_OS")")
@@ -375,12 +414,16 @@ _step_extras() {
     ENABLE_WEBAPP=false
     ENABLE_KIOSK_MODE=false
     SETUP_SPOTIFY=false
+    ENABLE_JELLYFIN=false
+    ENABLE_MCP23017=false
     ENABLE_SAMBA=false
     DISABLE_BLUETOOTH=true
     UPDATE_RASPI_OS=false
     ui_selected webapp && ENABLE_WEBAPP=true
     ui_selected kiosk && ENABLE_KIOSK_MODE=true
     ui_selected spotify && SETUP_SPOTIFY=true
+    ui_selected jellyfin && ENABLE_JELLYFIN=true
+    ui_selected mcp23017 && ENABLE_MCP23017=true
     ui_selected samba && ENABLE_SAMBA=true
     ui_selected bluetooth && DISABLE_BLUETOOTH=false
     ui_selected update && UPDATE_RASPI_OS=true
@@ -398,6 +441,9 @@ _step_extras() {
     else
       SPOTIFY_SOLOIST_API_KEY=""
     fi
+    if [[ "$ENABLE_MCP23017" == "true" ]]; then
+      _mcp23017_details || continue
+    fi
     return 0
   done
 }
@@ -413,6 +459,7 @@ estimate_install_minutes() {
   esac
   [[ "$UPDATE_RASPI_OS" == "true" ]] && (( minutes += 15 ))
   [[ "$ENABLE_KIOSK_MODE" == "true" ]] && (( minutes += 10 ))
+  [[ "$ENABLE_MCP23017" == "true" ]] && (( minutes += 1 ))
   [[ "$ENABLE_SAMBA" == "true" ]] && (( minutes += 2 ))
   [[ "$SETUP_SPOTIFY" == "true" ]] && (( minutes += 2 ))
   echo "$minutes"
@@ -456,6 +503,8 @@ _extras_summary() {
   [[ "$ENABLE_WEBAPP" == "true" ]] && parts+=("Web App")
   [[ "$ENABLE_KIOSK_MODE" == "true" ]] && parts+=("Kiosk")
   [[ "$SETUP_SPOTIFY" == "true" ]] && parts+=("Spotify '${SPOTIFY_DEVICE_NAME}'")
+  [[ "$ENABLE_JELLYFIN" == "true" ]] && parts+=("Jellyfin")
+  [[ "$ENABLE_MCP23017" == "true" ]] && parts+=("MCP23017")
   [[ "$ENABLE_SAMBA" == "true" ]] && parts+=("Samba")
   [[ "$DISABLE_BLUETOOTH" != "true" ]] && parts+=("Bluetooth")
   [[ "$UPDATE_RASPI_OS" == "true" ]] && parts+=("OS update")
@@ -525,9 +574,18 @@ _complete_answers() {
     [[ -n "$AUTOHOTSPOT_SSID" ]] || AUTOHOTSPOT_SSID=$(_default_hotspot_ssid)
     [[ -n "$AUTOHOTSPOT_PASSWORD" ]] || AUTOHOTSPOT_PASSWORD=$(_generate_hotspot_password)
     [[ -n "$AUTOHOTSPOT_COUNTRYCODE" ]] || AUTOHOTSPOT_COUNTRYCODE=$(_default_wifi_country)
+    if [[ "${NON_INTERACTIVE:-}" == "true" && "$ENABLE_STATIC_IP" == "true" ]]; then
+      print_lc "A fixed IP address cannot be combined with the hotspot; using a dynamic IP address."
+      ENABLE_STATIC_IP=false
+    fi
   fi
   if [[ "$ENABLE_KIOSK_MODE" == "true" ]] && ! _kiosk_supported; then
     print_lc "The kiosk mode is not supported on ARMv6 models and will not be installed."
+    ENABLE_KIOSK_MODE=false
+  fi
+  if [[ "${NON_INTERACTIVE:-}" == "true" && "$ENABLE_KIOSK_MODE" == "true" \
+      && "$ENABLE_WEBAPP" != "true" ]]; then
+    print_lc "The kiosk mode shows the Web App; the kiosk mode will not be installed without the Web App."
     ENABLE_KIOSK_MODE=false
   fi
 }
@@ -546,10 +604,14 @@ _configure_webapp_bundle_download() {
 
 _run_customize_options() {
   _detect_network
+  local interactive=false
   if [[ -n "${ANSWER_FILE}" ]]; then
     log "Using the answers from ${ANSWER_FILE}"
     load_answer_file "${ANSWER_FILE}"
+  elif [[ "${NON_INTERACTIVE:-}" == "true" ]]; then
+    log "Using the non-interactive installation options"
   else
+    interactive=true
     _interview_run
   fi
   _complete_answers
@@ -558,7 +620,7 @@ _run_customize_options() {
     exit_on_error "The answers cannot be installed:
 ${problems}"
   fi
-  if [[ -z "${ANSWER_FILE}" ]]; then
+  if [[ "$interactive" == "true" ]]; then
     write_answer_file "${INSTALLATION_ANSWER_FILE}" \
       || exit_on_error "Failed to save the answers to ${INSTALLATION_ANSWER_FILE}."
     log "Answers saved to ${INSTALLATION_ANSWER_FILE}"

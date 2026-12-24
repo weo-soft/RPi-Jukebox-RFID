@@ -12,6 +12,16 @@ logger = logging.getLogger()
 
 NO_RFID_READER = 'No RFID Reader'
 
+#: Reader modules that have no usable module defaults and therefore CANNOT be
+#: configured with an empty 'config: null' entry (device selection, GPIO pin
+#: selection, ...). During a non-interactive installation they are configured
+#: from explicit reader parameters (RFID_READER_PARAMS) or, when no parameters
+#: are supplied, from their automatic defaults (e.g. auto-detecting a uniquely
+#: connected device). If neither is possible, a RuntimeError with a clear
+#: message is raised instead of writing an unusable entry that would make the
+#: jukebox daemon fail at startup.
+INTERACTIVE_ONLY_READERS = frozenset({'generic_usb', 'generic_nfcpy', 'rc522_spi'})
+
 
 class UnknownReaderError(ValueError):
     """The requested reader module does not exist"""
@@ -120,7 +130,31 @@ def _get_reader_descriptions(reader_dirs: list[str]) -> dict[str, tuple[str, str
     return reader_descriptions
 
 
-def query_user_for_reader(dependency_install='query', reader=None) -> dict:
+def _get_reader_dirs():
+    """Return the hardware package directory and the available reader module names."""
+    package_dir = os.path.abspath(os.path.dirname(os.path.realpath(__file__)) + '/../hardware')
+    logger.debug(f"Package location: {package_dir}")
+    # For known included readers, specify manual order
+    included_readers = [NO_RFID_READER, 'generic_usb', 'rdm6300_serial', 'rc522_spi', 'pn532_i2c_py532', 'fake_reader_gui']
+    # Get all local directories (i.e subpackages) that conform to naming/structuring convention (except known readers)
+    # Naming convention: modname/modname.py
+    additional_readers = [x for x in os.listdir(package_dir)
+                   if (os.path.isdir(package_dir + '/' + x)
+                       and os.path.exists(package_dir + '/' + x + '/' + x + '.py')
+                       and os.path.isfile(package_dir + '/' + x + '/' + x + '.py')
+                       and not x.endswith('template_new_reader')
+                       and x not in included_readers)]
+    reader_dirs = [*included_readers, *sorted(additional_readers, key=lambda x: x.casefold())]
+    return package_dir, reader_dirs
+
+
+def _validate_reader_name(reader, reader_dirs):
+    if reader is not None and (reader == NO_RFID_READER or reader not in reader_dirs):
+        raise UnknownReaderError(f"Unknown reader module '{reader}'. "
+                                 f"Choose one of: {', '.join(reader_dirs[1:])}")
+
+
+def query_user_for_reader(dependency_install='query', reader=None, params=None) -> dict:
     """
     Ask the user to select a RFID reader and prompt for the reader's configuration
 
@@ -132,6 +166,7 @@ def query_user_for_reader(dependency_install='query', reader=None) -> dict:
     - if no_dep_install=False, install dependencies as given by requirements.txt and execute setup.inc.sh of subpackage
     - dynamically load the actual reader module from the reader subpackage
     - if selected reader has customization options query user for that now
+      (a preselected reader is configured from *params* or its automatic defaults without prompting)
     - return configuration
 
     There are checks to make sure we have the right reader modules and they are what we expect.
@@ -150,30 +185,19 @@ def query_user_for_reader(dependency_install='query', reader=None) -> dict:
                                    'no': don't install dependencies
     :parameter reader: name of a reader module to set up without showing the list of readers.
                        Only this reader is configured.
+    :parameter params: reader-specific key/value parameters for a preselected reader.
+                       When the reader is selected from the list, the reader's
+                       interactive customization is used.
     :raises UnknownReaderError: if there is no reader module with the given name
     :return: nested dict with entire configuration that can be read into ConfigParser
     :rtype: dict as {section: {parameter: value}}
     """
 
-    package_dir = os.path.abspath(os.path.dirname(os.path.realpath(__file__)) + '/../hardware')
-    logger.debug(f"Package location: {package_dir}")
-    # For known included readers, specify manual order
-    included_readers = [NO_RFID_READER, 'generic_usb', 'rdm6300_serial', 'rc522_spi', 'pn532_i2c_py532', 'fake_reader_gui']
-    # Get all local directories (i.e subpackages) that conform to naming/structuring convention (except known readers)
-    # Naming convention: modname/modname.py
-    additional_readers = [x for x in os.listdir(package_dir)
-                   if (os.path.isdir(package_dir + '/' + x)
-                       and os.path.exists(package_dir + '/' + x + '/' + x + '.py')
-                       and os.path.isfile(package_dir + '/' + x + '/' + x + '.py')
-                       and not x.endswith('template_new_reader')
-                       and x not in included_readers)]
-    reader_dirs = [*included_readers, *sorted(additional_readers, key=lambda x: x.casefold())]
+    package_dir, reader_dirs = _get_reader_dirs()
 
     logger.debug(f"reader_dirs = {reader_dirs}")
 
-    if reader is not None and (reader == NO_RFID_READER or reader not in reader_dirs):
-        raise UnknownReaderError(f"Unknown reader module '{reader}'. "
-                                 f"Choose one of: {', '.join(reader_dirs[1:])}")
+    _validate_reader_name(reader, reader_dirs)
 
     reader_descriptions = _get_reader_descriptions(reader_dirs)
 
@@ -208,42 +232,12 @@ def query_user_for_reader(dependency_install='query', reader=None) -> dict:
         if reader_select_name[-1] not in reader_select_name[:-1]:
             reader_install_dependencies(package_dir + '/' + reader_select_name[-1], dependency_install)
 
-        # Try to load the actual reader module for the first time (and only the selected one!)
-        # In case of multiple loads of the same module, import_module only returns the reference to the loaded module.
-        # --> No special loop handling necessary
-        reader_module = reader_load_module(reader_select_name[-1])
-        logger.debug(f"Loaded reader module: (Module: {reader_module.__name__} in {reader_module.__file__})")
-
-        # Check loaded module for validity
-        # Minimum requirement is a class with name 'ReaderClass'
-        # (that is enough testing here, as we cannot check the functionality anyway)
-        if 'ReaderClass' not in dir(reader_module):
-            logger.error(f"Reader module '{reader_module.__name__}' is missing mandatory class named 'Reader'.")
-            raise AttributeError(f"Reader module '{reader_module.__name__}' is missing mandatory class named 'Reader'.")
-
-        # Check if reader module has customization and if yes, query user for that
-        reader_params = None
-        if 'query_customization' in dir(reader_module):
-            print("\nEntering reader customization\n")
-            reader_params = reader_module.query_customization()
-        else:
-            logger.debug(f"Module {reader_module.__name__} has no user customization.")
-        logger.debug(f"reader_params = {reader_params}")
-
-        # Add the reader to the config collector
-        # config_dict['ReaderType'][f'reader_module{len(reader_select_name)-1:02d}'] = reader_select_name[-1]
-        # if reader_params:
-        #     config_dict[f'reader_module{len(reader_select_name)-1:02d}'] = reader_params
-
-        # TODO: what if no reader params?
-        config_dict['rfid']['readers'][f'read_{len(reader_select_name) - 1:02d}'] = {'module': reader_select_name[-1],
-                                                                                     'config': reader_params,
-                                                                                     'same_id_delay': 1.0,
-                                                                                     'log_ignored_cards': False,
-                                                                                     'place_not_swipe':
-                                                                                         {'enabled': False,
-                                                                                          'card_removal_action':
-                                                                                              {'alias': 'pause'}}}
+        # Build the config entry for the selected reader: loads the module,
+        # validates it, and — in interactive mode — queries reader-specific
+        # customization. See _build_reader_config() below.
+        config_dict['rfid']['readers'][f'read_{len(reader_select_name) - 1:02d}'] = _build_reader_config(
+            reader_select_name[-1], interactive=reader is None,
+            params=params if reader is not None else None)
 
         if reader is not None or not pyil.input_yesno("\nDo you want to add another RFID reader? ", blank=False,
                                                       prompt_color=Colors.lightgreen, prompt_hint=True):
@@ -253,6 +247,96 @@ def query_user_for_reader(dependency_install='query', reader=None) -> dict:
           "please go to the documentation and read the section 'GPIO Recipes'\n")
 
     return config_dict
+
+
+def _build_reader_config(reader_name: str, interactive: bool = True, params: dict | None = None) -> dict:
+    """Load a reader module and build its config dict entry.
+
+    :param reader_name: directory/module name of the reader (e.g. 'pn532_i2c_py532')
+    :param interactive: if True, invoke reader_module.query_customization() to
+                        prompt for reader-specific options.
+    :param params: reader-specific key/value parameters for the non-interactive
+                   path (e.g. from the installer's RFID_READER_PARAMS). Readers
+                   in INTERACTIVE_ONLY_READERS use them to configure themselves
+                   without any prompts; when params is None they fall back to
+                   their automatic defaults (e.g. auto-detecting a uniquely
+                   connected device) and raise a RuntimeError with a clear
+                   message when no safe default exists.
+    :return: dict entry for config_dict['rfid']['readers'][...]
+    """
+    # Try to load the actual reader module for the first time (and only the
+    # selected one!). In case of multiple loads of the same module,
+    # import_module only returns the reference to the loaded module.
+    # --> No special loop handling necessary.
+    reader_module = reader_load_module(reader_name)
+    logger.debug(f"Loaded reader module: (Module: {reader_module.__name__} in {reader_module.__file__})")
+
+    # Check loaded module for validity
+    # Minimum requirement is a class with name 'ReaderClass'
+    # (that is enough testing here, as we cannot check the functionality anyway)
+    if 'ReaderClass' not in dir(reader_module):
+        logger.error(f"Reader module '{reader_module.__name__}' is missing mandatory class named 'Reader'.")
+        raise AttributeError(f"Reader module '{reader_module.__name__}' is missing mandatory class named 'Reader'.")
+
+    # Check if reader module has customization and if yes, query user for that.
+    # Readers without a query_customization() function rely on module defaults
+    # and work fine without a config block.
+    # Readers in INTERACTIVE_ONLY_READERS cannot run with module defaults: they
+    # are configured non-interactively from the supplied params or from their
+    # automatic defaults (auto-detection). The module raises a clear error when
+    # neither is possible, instead of silently writing 'config: null' which
+    # would make the jukebox daemon fail at startup.
+    reader_params = None
+    if 'query_customization' in dir(reader_module):
+        if interactive:
+            print("\nEntering reader customization\n")
+            reader_params = reader_module.query_customization()
+        elif reader_name in INTERACTIVE_ONLY_READERS:
+            reader_params = reader_module.query_customization(
+                defaults=params if params is not None else {})
+        else:
+            if params:
+                logger.warning(f"Module {reader_module.__name__} has no non-interactive "
+                               "customization; ignoring the supplied reader params.")
+            logger.debug(f"Module {reader_module.__name__}: using module defaults (non-interactive).")
+    else:
+        logger.debug(f"Module {reader_module.__name__} has no user customization.")
+    logger.debug(f"reader_params = {reader_params}")
+
+    return {'module': reader_name,
+            'config': reader_params,
+            'same_id_delay': 1.0,
+            'log_ignored_cards': False,
+            'place_not_swipe': {'enabled': False,
+                                'card_removal_action': {'alias': 'pause'}}}
+
+
+def configure_reader(reader_name: str, dependency_install: str = 'auto', params: dict | None = None) -> dict:
+    """Configure a single RFID reader without prompting for the reader selection.
+
+    Unlike query_user_for_reader(), this does not present the reader menu;
+    the reader is given by its module name. Used by non-interactive installs,
+    which call run_register_rfid_reader.py --reader <type> --deps auto --force.
+
+    Readers that require reader-specific values (see INTERACTIVE_ONLY_READERS,
+    e.g. 'generic_usb') are configured from the supplied params, or from their
+    automatic defaults when params is None. If no safe default exists (e.g.
+    several USB readers are connected), a RuntimeError is raised with a clear
+    message instead of writing an unusable reader entry.
+
+    :param reader_name: directory/module name of the reader (e.g. 'pn532_i2c_py532')
+    :param dependency_install: how to handle installing of dependencies:
+                               'query', 'auto' (default) or 'no'
+    :param params: dict of reader-specific key/value parameters, or None to use
+                   automatic defaults (auto-detection).
+    :return: nested dict for write_config(), e.g.
+             {'rfid': {'readers': {'read_00': {...}}}}
+    """
+    package_dir, reader_dirs = _get_reader_dirs()
+    _validate_reader_name(reader_name, reader_dirs)
+    reader_install_dependencies(package_dir + '/' + reader_name, dependency_install)
+    return {'rfid': {'readers': {'read_00': _build_reader_config(
+        reader_name, interactive=False, params=params)}}}
 
 
 def write_config(config_file: str, config_dict: dict, force_overwrite=False) -> None:
