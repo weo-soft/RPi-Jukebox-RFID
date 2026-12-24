@@ -8,6 +8,8 @@ import {
 
 import AlbumListItem from './album-list-item';
 
+import { LIBRARY_LIST_SX } from '../../list-layout';
+
 const AlbumList = ({
   albums,
   isManagementSelecting = false,
@@ -20,7 +22,7 @@ const AlbumList = ({
 
   if (albums?.length) {
     return (
-      <List sx={{ width: '100%' }}>
+      <List data-testid="library-album-list" sx={LIBRARY_LIST_SX}>
         {albums.map((entry, i) => (
           <AlbumListItem
             key={entry.content_uri || `${entry.provider}:${entry.albumartist}:${entry.album}:${i}`}

@@ -49,6 +49,8 @@ const spotifyStatus = (overrides = {}) => ({
 let popup;
 
 beforeEach(() => {
+  // The section belongs to setup and starts collapsed.
+  window.localStorage.setItem('settingsCollapsedSections', '[]');
   popup = { closed: false, close: vi.fn(), location: {} };
   vi.spyOn(window, 'open').mockReturnValue(popup);
   getSpotifyLibrary.mockResolvedValue(null);

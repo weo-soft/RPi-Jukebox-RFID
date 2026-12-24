@@ -4,10 +4,8 @@ import { useTranslation } from 'react-i18next';
 import {
   Alert,
   Button,
-  Card,
   CardActions,
   CardContent,
-  CardHeader,
   CircularProgress,
   Dialog,
   DialogActions,
@@ -25,6 +23,8 @@ import {
   ToggleButtonGroup,
   Typography,
 } from '@mui/material';
+
+import SettingsSection from './section';
 
 import LinkIcon from '@mui/icons-material/Link';
 import LinkOffIcon from '@mui/icons-material/LinkOff';
@@ -213,28 +213,27 @@ const SettingsSpotify = () => {
       : (status?.connected ? 'connected' : 'not-connected'));
 
   return (
-    <Card>
-      <CardHeader
-        title={t('settings.spotify.title')}
-        action={
-          <Tooltip title={t('settings.spotify.refresh')}>
-            <span>
-              <IconButton
-                aria-label={t('settings.spotify.refresh')}
-                disabled={isLoading}
-                onClick={() => {
-                  setIsLoading(true);
-                  loadStatus();
-                }}
-              >
-                <RefreshIcon />
-              </IconButton>
-            </span>
-          </Tooltip>
-        }
-      />
-      <Divider />
-      <CardContent>
+    <SettingsSection
+      action={
+        <Tooltip title={t('settings.spotify.refresh')}>
+          <span>
+            <IconButton
+              aria-label={t('settings.spotify.refresh')}
+              disabled={isLoading}
+              onClick={() => {
+                setIsLoading(true);
+                loadStatus();
+              }}
+            >
+              <RefreshIcon />
+            </IconButton>
+          </span>
+        </Tooltip>
+      }
+      id="spotify"
+      title={t('settings.spotify.title')}
+    >
+      <CardContent sx={{ padding: 0 }}>
         {isLoading && !status
           ? <CircularProgress size={24} />
           : (
@@ -397,7 +396,7 @@ const SettingsSpotify = () => {
           </Button>
         </DialogActions>
       </Dialog>
-    </Card>
+    </SettingsSection>
   );
 };
 
