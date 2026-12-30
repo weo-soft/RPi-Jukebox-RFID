@@ -9,6 +9,10 @@ import {
 
 import { toHHMMSS } from '../../../../../utils/utils';
 import request from '../../../../../utils/request'
+import {
+  JellyfinOfflineBadge,
+  JellyfinOfflineRowActions,
+} from '../jellyfin-offline-actions';
 
 import {
   LIBRARY_PRIMARY_SX,
@@ -26,8 +30,10 @@ const SongListItem = ({
   const command = 'play_single';
   const {
     artist,
+    can_download,
     duration,
     file,
+    offline_state,
     provider,
     title,
   } = song;
@@ -55,6 +61,16 @@ const SongListItem = ({
             secondary: { sx: LIBRARY_SECONDARY_SX },
           }}
         />
+        {provider === 'jellyfin' &&
+          <JellyfinOfflineBadge state={offline_state} />
+        }
+        {provider === 'jellyfin' &&
+          <JellyfinOfflineRowActions
+            canDownload={can_download}
+            contentUri={file}
+            state={offline_state}
+          />
+        }
       </ListItemButton>
     </ListItem>
   );

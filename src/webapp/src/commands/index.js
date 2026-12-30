@@ -327,6 +327,84 @@ const commands = {
     argKeys: ['uuid'],
   },
 
+  jellyfinOfflineStatus: {
+    _package: 'player',
+    plugin: 'jellyfin_offline',
+    method: 'get_status',
+  },
+
+  downloadJellyfinItems: {
+    _package: 'player',
+    plugin: 'jellyfin_offline',
+    method: 'download_items',
+    argKeys: ['content_uris'],
+  },
+
+  prepareJellyfinCards: {
+    _package: 'player',
+    plugin: 'jellyfin_offline',
+    method: 'prepare_cards',
+  },
+
+  prepareJellyfinLibrary: {
+    _package: 'player',
+    plugin: 'jellyfin_offline',
+    method: 'prepare_library',
+  },
+
+  confirmJellyfinDownload: {
+    _package: 'player',
+    plugin: 'jellyfin_offline',
+    method: 'confirm_download',
+    argKeys: ['request_id'],
+  },
+
+  cancelJellyfinDownload: {
+    _package: 'player',
+    plugin: 'jellyfin_offline',
+    method: 'cancel_download',
+    argKeys: ['request_id'],
+  },
+
+  removeJellyfinItems: {
+    _package: 'player',
+    plugin: 'jellyfin_offline',
+    method: 'remove_items',
+    argKeys: ['content_uris'],
+  },
+
+  clearJellyfinOffline: {
+    _package: 'player',
+    plugin: 'jellyfin_offline',
+    method: 'clear_all',
+  },
+
+  setJellyfinAutoSync: {
+    _package: 'player',
+    plugin: 'jellyfin_offline',
+    method: 'set_auto_sync_cards',
+    argKeys: ['enabled'],
+  },
+
+  verifyJellyfinOffline: {
+    _package: 'player',
+    plugin: 'jellyfin_offline',
+    method: 'verify_offline',
+  },
+
+  getJellyfinStorageTargets: {
+    _package: 'player',
+    plugin: 'jellyfin_offline',
+    method: 'get_storage_targets',
+  },
+
+  changeJellyfinStorageTarget: {
+    _package: 'player',
+    plugin: 'jellyfin_offline',
+    method: 'change_storage_target',
+    argKeys: ['target', 'action'],
+  },
+
   // MCP23017 buttons
   mcp23017Settings: {
     _package: 'mcp23017',

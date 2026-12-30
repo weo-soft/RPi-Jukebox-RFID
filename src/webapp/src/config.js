@@ -9,6 +9,7 @@ const SUBSCRIPTIONS = [
   'core.started_at',
   'host.timer.cputemp',
   'host.temperature.cpu',
+  'jellyfin.offline',
   'playerstatus',
   'usb.storage',
   'rfid.card_id',

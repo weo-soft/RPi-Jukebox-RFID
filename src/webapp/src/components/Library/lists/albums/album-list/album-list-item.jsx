@@ -27,6 +27,10 @@ import {
 
 import AppSettingsContext from '../../../../../context/appsettings/context';
 import useCoverArt from '../../../../../hooks/useCoverArt';
+import {
+  JellyfinOfflineBadge,
+  JellyfinOfflineRowActions,
+} from '../jellyfin-offline-actions';
 
 /*
  * One album as a row: a link into the album or one entry of a multiple choice.
@@ -36,6 +40,7 @@ import useCoverArt from '../../../../../hooks/useCoverArt';
 const AlbumListItem = ({
   albumartist,
   album,
+  can_download,
   content_type,
   content_uri,
   cover_url,
@@ -43,6 +48,9 @@ const AlbumListItem = ({
   isManagementSelecting = false,
   isSelected = false,
   note = null,
+  offline_state,
+  onDownload,
+  onRemove,
   onToggle,
   onToggleSelected,
   provider = 'mpd',
@@ -131,6 +139,18 @@ const AlbumListItem = ({
           {note}
         </Typography>
       }
+      {provider === 'jellyfin' &&
+        <JellyfinOfflineBadge state={offline_state} />
+      }
+      {provider === 'jellyfin' &&
+        <JellyfinOfflineRowActions
+          canDownload={can_download}
+          contentUri={content_uri}
+          onDownload={onDownload}
+          onRemove={onRemove}
+          state={offline_state}
+        />
+      }
     </>
   );
 
@@ -145,9 +165,11 @@ const AlbumListItem = ({
             onClick={() => onToggleSelected({
               album,
               albumartist,
+              can_download,
               content_type,
               content_uri,
               cover_url,
+              offline_state,
               provider,
             })}
             selected={isSelected}

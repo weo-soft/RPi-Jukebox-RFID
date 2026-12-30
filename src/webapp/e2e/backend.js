@@ -25,6 +25,75 @@ const testCover = {
   retry_after: null,
 };
 
+const jellyfinOfflineStatus = {
+  can_download: true,
+  identity_ok: true,
+  auto_sync_cards: false,
+  used_bytes: 123456,
+  free_bytes: 1000000000,
+  min_free_bytes: 200 * 1024 * 1024,
+  track_states: {
+    complete: 2,
+    stale: 1,
+    queued: 0,
+    downloading: 0,
+    error: 0,
+    orphaned: 0,
+  },
+  requests: [
+    {
+      id: 1,
+      kind: 'items',
+      priority: 100,
+      state: 'complete',
+      total_items: 2,
+      done_items: 2,
+      total_bytes: 123456,
+      error: null,
+    },
+  ],
+  storage_target: 'internal',
+  storage_available: true,
+  storage_error: null,
+  storage_path: '/home/phoniebox/shared/media/jellyfin',
+};
+
+const jellyfinStorageTargets = {
+  target: 'internal',
+  storage_available: true,
+  storage_error: null,
+  used_bytes: jellyfinOfflineStatus.used_bytes,
+  free_bytes: jellyfinOfflineStatus.free_bytes,
+  min_free_bytes: jellyfinOfflineStatus.min_free_bytes,
+  targets: [
+    {
+      target: 'internal',
+      available: true,
+      free_bytes: jellyfinOfflineStatus.free_bytes,
+    },
+  ],
+};
+
+const jellyfinOfflineResults = {
+  get_status: jellyfinOfflineStatus,
+  get_storage_targets: jellyfinStorageTargets,
+  download_items: { ...jellyfinOfflineStatus, ok: true, request_id: 2 },
+  prepare_cards: { ...jellyfinOfflineStatus, ok: true, request_id: 2 },
+  prepare_library: { ...jellyfinOfflineStatus, ok: true, request_id: 2 },
+  confirm_download: { ...jellyfinOfflineStatus, ok: true, request_id: 2 },
+  cancel_download: { ...jellyfinOfflineStatus, ok: true, request_id: 2 },
+  remove_items: { ...jellyfinOfflineStatus, ok: true },
+  clear_all: {
+    ...jellyfinOfflineStatus,
+    ok: true,
+    used_bytes: 0,
+    requests: [],
+  },
+  set_auto_sync_cards: { ...jellyfinOfflineStatus, ok: true },
+  verify_offline: { ...jellyfinOfflineStatus, ok: true, request_id: 3 },
+  change_storage_target: { ...jellyfinOfflineStatus, ok: true },
+};
+
 export const rpcResults = {
   get_app_settings: { show_covers: false },
   get_button_settings: {
@@ -136,6 +205,7 @@ export const socketEvents = {
     title: 'One More Time',
   },
   'volume.level': { mute: false, volume: 42 },
+  'jellyfin.offline': jellyfinOfflineStatus,
   'usb.storage': usbStorageStatus,
 };
 
@@ -287,7 +357,17 @@ export async function mockBackend(
 
     const key = payload.method || payload.plugin;
     let result = rpcResults[key] ?? null;
-    if (key === 'get_status') {
+    if (payload.plugin === 'jellyfin_offline') {
+      result = jellyfinOfflineResults[key] ?? jellyfinOfflineStatus;
+      if (key === 'set_auto_sync_cards') {
+        result = {
+          ...jellyfinOfflineStatus,
+          auto_sync_cards: Boolean(payload.kwargs?.enabled),
+          ok: true,
+        };
+      }
+    }
+    if (key === 'get_status' && payload.plugin !== 'jellyfin_offline') {
       result = {
         ...usbStorageStatus,
         mounts: usbStorageMounted ? usbStorageStatus.mounts : [],

@@ -338,6 +338,26 @@
       "empty-library": "Deine Bibliothek ist noch leer!",
       "no-songs-in-album": "Komisch, in diesem Album gibt es keine Songs.",
       "assign-to-card": "Dieses Album registrieren"
+    },
+    "jellyfin-offline": {
+      "states": {
+        "none": "Nicht offline",
+        "complete": "Offline",
+        "partial": "Teilweise offline",
+        "stale": "Veraltete Offline-Kopie",
+        "queued": "In der Warteschlange",
+        "downloading": "Wird geladen",
+        "error": "Fehler",
+        "orphaned": "Auf dem Server fehlend"
+      },
+      "actions": {
+        "download": "Offline laden",
+        "remove": "Offline-Kopie entfernen",
+        "select": "Auswählen",
+        "download-selected": "Laden ({{count}})",
+        "remove-selected": "Entfernen ({{count}})",
+        "actions-label": "Jellyfin-Offline-Aktionen"
+      }
     }
   },
   "navigation": {
@@ -694,6 +714,77 @@
         "shutdown": "Herunterfahren",
         "reboot": "Neustart",
         "say_ip": "IP-Adresse ansagen"
+      }
+    },
+    "jellyfin-offline": {
+      "title": "Jellyfin offline",
+      "storage-unavailable": "Der Offline-Speicher ist derzeit nicht verfügbar.",
+      "identity-mismatch": "Der Offline-Bestand gehört zu einem anderen Jellyfin-Benutzer. Die Dateien bleiben auf dem Datenträger, werden aber weder abgespielt noch als vollständig gemeldet.",
+      "can-download-false": "Der Jellyfin-Benutzer darf keine Medien herunterladen.",
+      "used": "Belegt: {{size}}",
+      "free": "Frei: {{size}}",
+      "min-free": "Erforderliche Reserve: {{size}}",
+      "complete": "Vollständige Titel: {{count}}",
+      "stale": "Veraltete Titel: {{count}}",
+      "target": "Speicherziel",
+      "target-internal": "Interner Speicher",
+      "auto-sync": "Karten automatisch synchronisieren",
+      "auto-sync-hint": "Wenn aktiviert, werden neue oder fehlende Jellyfin-Karten automatisch heruntergeladen. Die gesamte Bibliothek wird nur durch eine ausdrückliche Aktion geladen.",
+      "download-cards": "Alle Karten herunterladen",
+      "download-library": "Gesamte Bibliothek herunterladen",
+      "verify": "Auf veraltete Titel prüfen",
+      "clear": "Alle Offline-Daten löschen",
+      "clear-title": "Alle Offline-Daten löschen?",
+      "clear-text": "Alle Offline-Titel, Alben und Aufträge werden entfernt. Cover-Pins der Offline-Alben werden gelöst.",
+      "clear-confirm": "Alles löschen",
+      "requests": "Aufträge",
+      "no-requests": "Keine Aufträge.",
+      "open-preflight": "Prüfen",
+      "refresh": "Aktualisieren",
+      "preflight-title": "Download bestätigen",
+      "preflight-count": "Einträge: {{count}}",
+      "preflight-size": "Größe: {{size}}",
+      "preflight-size-unknown": "Größe: unbekannt",
+      "preflight-free": "Freier Platz: {{size}}",
+      "preflight-no-space": "Nicht genügend freier Platz für diesen Download.",
+      "preflight-no-permission": "Der Jellyfin-Benutzer darf nicht herunterladen.",
+      "confirm": "Download starten",
+      "target-dialog-title": "Speicherziel wechseln",
+      "target-dialog-text": "Am alten Ziel liegt Offline-Bestand. Soll er zum neuen Ziel migriert, dort belassen oder gelöscht werden?",
+      "migrate": "Migrieren",
+      "leave": "Belassen",
+      "delete": "Entfernen",
+      "request-kind": {
+        "items": "Ausgewählte Einträge",
+        "cards": "Karten",
+        "library": "Bibliothek",
+        "verify": "Prüfung",
+        "storage_migration": "Speichermigration"
+      },
+      "request-state": {
+        "preparing": "Wird vorbereitet",
+        "awaiting_confirmation": "Wartet auf Bestätigung",
+        "queued": "In der Warteschlange",
+        "running": "Läuft",
+        "complete": "Abgeschlossen",
+        "error": "Fehler",
+        "cancelled": "Abgebrochen"
+      },
+      "errors": {
+        "busy": "Ein anderer Offline-Auftrag ist aktiv.",
+        "download-not-allowed": "Der Jellyfin-Benutzer darf nicht herunterladen.",
+        "identity-mismatch": "Der Offline-Bestand gehört zu einem anderen Jellyfin-Benutzer.",
+        "invalid-action": "Ungültige Speicheraktion.",
+        "invalid-content-uri": "Ungültige Content-URI.",
+        "invalid-target": "Ungültiges Speicherziel.",
+        "not-confirmable": "Der Auftrag kann nicht bestätigt werden.",
+        "not-enough-space": "Nicht genügend freier Platz.",
+        "not-found": "Unbekannter Auftrag.",
+        "not-writable": "Das Speicherziel ist nicht beschreibbar.",
+        "storage-error": "Das Speicherziel konnte nicht vorbereitet werden.",
+        "storage-unavailable": "Der Offline-Speicher ist nicht verfügbar.",
+        "target-not-empty": "Das Ziel enthält bereits Offline-Daten.",
+        "unavailable": "Das Speicherziel ist nicht verfügbar."
       }
     }
   }

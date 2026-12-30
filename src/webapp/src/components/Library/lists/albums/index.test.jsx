@@ -194,3 +194,75 @@ describe('library pagination', () => {
     });
   });
 });
+
+describe('Jellyfin offline library actions', () => {
+  const offlineAlbums = [
+    {
+      ...jellyfinAlbums[0],
+      can_download: true,
+      offline_bytes: 0,
+      offline_state: 'none',
+    },
+    {
+      ...jellyfinAlbums[1],
+      can_download: true,
+      offline_bytes: 123,
+      offline_state: 'complete',
+    },
+  ];
+
+  beforeEach(() => {
+    request.mockReset();
+    request.mockImplementation(async (command) => {
+      if (command === 'libraryItems') {
+        return { result: offlineAlbums, error: null };
+      }
+      return { result: null, error: null };
+    });
+  });
+
+  test('shows offline badges and row actions', async () => {
+    renderAlbums();
+    await screen.findByText('Album One');
+
+    expect(screen.getAllByTestId('jellyfin-offline-badge')).toHaveLength(1);
+    expect(screen.getByRole('button', {
+      name: 'library.jellyfin-offline.actions.download',
+    })).toBeInTheDocument();
+    expect(screen.getByRole('button', {
+      name: 'library.jellyfin-offline.actions.remove',
+    })).toBeInTheDocument();
+  });
+
+  test('downloads a single album through the RPC command', async () => {
+    const user = userEvent.setup();
+    renderAlbums();
+    await screen.findByText('Album One');
+
+    await user.click(screen.getByRole('button', {
+      name: 'library.jellyfin-offline.actions.download',
+    }));
+
+    expect(request).toHaveBeenCalledWith('downloadJellyfinItems', {
+      content_uris: ['service:jellyfin:album:album-1'],
+    });
+  });
+
+  test('downloads the selected albums as a batch', async () => {
+    const user = userEvent.setup();
+    renderAlbums();
+    await screen.findByText('Album One');
+
+    await user.click(screen.getByRole('button', {
+      name: 'library.jellyfin-offline.actions.select',
+    }));
+    await user.click(screen.getByText('Album One'));
+    await user.click(screen.getByRole('button', {
+      name: 'library.jellyfin-offline.actions.download-selected',
+    }));
+
+    expect(request).toHaveBeenCalledWith('downloadJellyfinItems', {
+      content_uris: ['service:jellyfin:album:album-1'],
+    });
+  });
+});

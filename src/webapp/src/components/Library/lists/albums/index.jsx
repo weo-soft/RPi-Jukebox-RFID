@@ -20,12 +20,14 @@ import {
   removeSpotifyLibraryItems,
 } from '../../../../utils/spotify-api';
 import { flatByAlbum } from '../../../../utils/utils';
+import PubSubContext from '../../../../context/pubsub/context';
 
 import AlbumList from "./album-list";
 import AddSpotifyItemDialog from '../spotify/add-item-dialog';
 import DeleteSpotifyItemsDialog from '../spotify/delete-items-dialog';
 import LibraryPagination from '../pagination';
 import SpotifyLibraryActions from '../spotify/library-actions';
+import JellyfinOfflineLibraryActions from './jellyfin-offline-actions';
 import {
   readLibraryPageSize,
   resolveLibraryPageSize,
@@ -49,8 +51,11 @@ const Albums = ({
   const { search: urlSearch } = useLocation();
   const navigate = useNavigate();
   const { settings } = useContext(AppSettingsContext);
+  const { state: published } = useContext(PubSubContext);
+  const offlineStatus = published?.['jellyfin.offline'];
 
   const [albums, setAlbums] = useState([]);
+  const [actionError, setActionError] = useState(null);
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [catalogError, setCatalogError] = useState(null);
   const [deleteItems, setDeleteItems] = useState([]);
@@ -149,6 +154,10 @@ const Albums = ({
 
   const reload = () => setReloadNumber((value) => value + 1);
 
+  useEffect(() => {
+    if (offlineStatus) reload();
+  }, [offlineStatus]);
+
   const addItem = async (link) => {
     const { item } = await addSpotifyLibraryItem(link);
     setAddDialogOpen(false);
@@ -190,11 +199,40 @@ const Albums = ({
     reload();
   };
 
+  const runOfflineAction = async (command, payload) => {
+    setActionError(null);
+    const { error: requestError } = await request(command, payload);
+    if (requestError) {
+      setActionError(typeof requestError === 'string'
+        ? requestError
+        : requestError.message);
+      return;
+    }
+    reload();
+  };
+
+  const downloadItem = (contentUri) => runOfflineAction(
+    'downloadJellyfinItems', { content_uris: [contentUri] });
+  const removeItem = (contentUri) => runOfflineAction(
+    'removeJellyfinItems', { content_uris: [contentUri] });
+  const downloadSelected = () => runOfflineAction(
+    'downloadJellyfinItems', {
+      content_uris: selectedItems.map(({ content_uri: uri }) => uri),
+    });
+  const removeSelected = () => runOfflineAction(
+    'removeJellyfinItems', {
+      content_uris: selectedItems.map(({ content_uri: uri }) => uri),
+    });
+
   const showManagement = (
     provider === 'spotify' &&
     library?.mode === 'curated' &&
     !isSelecting
   );
+  const showJellyfinManagement = provider === 'jellyfin' && !isSelecting;
+  const jellyfinCanDownload = albums.length > 0
+    ? albums[0].can_download
+    : null;
 
   return (
     <Box sx={{ width: '100%' }}>
@@ -207,6 +245,22 @@ const Albums = ({
           onStartSelection={() => setIsManagementSelecting(true)}
           selectedCount={selectedUris.size}
         />
+      }
+      {showJellyfinManagement &&
+        <JellyfinOfflineLibraryActions
+          canDownload={jellyfinCanDownload}
+          isSelecting={isManagementSelecting}
+          onCancelSelection={cancelSelection}
+          onDownloadSelected={downloadSelected}
+          onRemoveSelected={removeSelected}
+          onStartSelection={() => setIsManagementSelecting(true)}
+          selectedCount={selectedUris.size}
+        />
+      }
+      {actionError &&
+        <Alert onClose={() => setActionError(null)} severity="error" sx={{ marginBottom: 1 }}>
+          {actionError}
+        </Alert>
       }
       {libraryError &&
         <Alert severity="error" sx={{ marginBottom: 1 }}>
@@ -229,6 +283,8 @@ const Albums = ({
               albums={visibleAlbums}
               isManagementSelecting={isManagementSelecting}
               musicFilter={musicFilter}
+              onDownloadItem={provider === 'jellyfin' ? downloadItem : undefined}
+              onRemoveItem={provider === 'jellyfin' ? removeItem : undefined}
               onToggleSelected={toggleSelected}
               selectedUris={selectedUris}
               view={view}

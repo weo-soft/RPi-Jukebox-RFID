@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useContext, useEffect, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -11,6 +11,7 @@ import {
 import { Loading } from '../../../../general';
 
 import request from '../../../../../utils/request';
+import PubSubContext from '../../../../../context/pubsub/context';
 
 import SongListHeader from './song-list-header';
 import SongListHeadline from './song-list-headline';
@@ -31,9 +32,18 @@ const SongList = ({
   const provider = providerProperty || routeProvider || 'mpd';
   const view = viewProperty || routeView || 'albums';
   const contentUri = searchParams.get('content_uri') || undefined;
+  const { state: published } = useContext(PubSubContext);
+  const offlineStatus = published?.['jellyfin.offline'];
   const [songs, setSongs] = useState([]);
   const [error, setError] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [reloadNumber, setReloadNumber] = useState(0);
+
+  useEffect(() => {
+    if (offlineStatus) {
+      setReloadNumber((value) => value + 1);
+    }
+  }, [offlineStatus]);
 
   useEffect(() => {
     const getSongList = async () => {
@@ -56,7 +66,7 @@ const SongList = ({
     }
 
     getSongList();
-  }, [album, artist, contentUri, provider]);
+  }, [album, artist, contentUri, provider, reloadNumber]);
 
   return (
     <Grid container id="song-list" size={12}>

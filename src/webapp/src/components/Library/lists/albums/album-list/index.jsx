@@ -14,6 +14,8 @@ const AlbumList = ({
   albums,
   isManagementSelecting = false,
   musicFilter,
+  onDownloadItem,
+  onRemoveItem,
   onToggleSelected,
   selectedUris = new Set(),
   view,
@@ -28,6 +30,8 @@ const AlbumList = ({
             key={entry.content_uri || `${entry.provider}:${entry.albumartist}:${entry.album}:${i}`}
             isManagementSelecting={isManagementSelecting}
             isSelected={selectedUris.has(entry.content_uri)}
+            onDownload={onDownloadItem}
+            onRemove={onRemoveItem}
             onToggleSelected={onToggleSelected}
             view={view}
             {...entry}

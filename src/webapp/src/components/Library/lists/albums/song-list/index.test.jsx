@@ -165,3 +165,44 @@ describe('Jellyfin song list', () => {
     });
   });
 });
+
+describe('Jellyfin offline song row', () => {
+  beforeEach(() => {
+    request.mockReset();
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  test('shows the offline badge and downloads or removes a track', async () => {
+    const user = userEvent.setup();
+    render(
+      <SongListItem
+        isSelecting={false}
+        registerMusicToCard={vi.fn()}
+        song={{
+          ...jellyfinSongs[0],
+          offline_state: 'stale',
+          can_download: true,
+          offline_bytes: 12,
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId('jellyfin-offline-badge')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', {
+      name: 'library.jellyfin-offline.actions.download',
+    }));
+    expect(request).toHaveBeenCalledWith('downloadJellyfinItems', {
+      content_uris: ['service:jellyfin:track:track-1'],
+    });
+
+    await user.click(screen.getByRole('button', {
+      name: 'library.jellyfin-offline.actions.remove',
+    }));
+    expect(request).toHaveBeenCalledWith('removeJellyfinItems', {
+      content_uris: ['service:jellyfin:track:track-1'],
+    });
+  });
+});

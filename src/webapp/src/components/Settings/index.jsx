@@ -5,6 +5,7 @@ import SettingsDisplay from './display/index';
 import SettingsAutoHotspot from './autohotspot';
 import SettingsGeneral from './general';
 import SettingsJellyfin from './jellyfin';
+import SettingsJellyfinOffline from './jellyfin-offline';
 import SettingsUsbStorage from './usb-storage';
 import SettingsMcp23017 from './mcp23017';
 import SettingsSecondSwipe from './secondswipe';
@@ -34,6 +35,7 @@ const Settings = () => (
     <SettingsAudio />
     <SettingsSpotify />
     <SettingsJellyfin />
+    <SettingsJellyfinOffline />
     <SettingsUsbStorage />
     <SystemControls />
     <SettingsSecondSwipe />

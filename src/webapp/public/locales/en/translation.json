@@ -338,6 +338,26 @@
       "empty-library": "Your library is empty!",
       "no-songs-in-album": "Strange, no songs in this album.",
       "assign-to-card": "Assign album to card"
+    },
+    "jellyfin-offline": {
+      "states": {
+        "none": "Not offline",
+        "complete": "Offline",
+        "partial": "Partially offline",
+        "stale": "Outdated offline copy",
+        "queued": "Queued",
+        "downloading": "Downloading",
+        "error": "Error",
+        "orphaned": "Missing on server"
+      },
+      "actions": {
+        "download": "Download offline",
+        "remove": "Remove offline copy",
+        "select": "Select",
+        "download-selected": "Download ({{count}})",
+        "remove-selected": "Remove ({{count}})",
+        "actions-label": "Jellyfin offline actions"
+      }
     }
   },
   "navigation": {
@@ -696,6 +716,77 @@
         "shutdown": "Shut down",
         "reboot": "Reboot",
         "say_ip": "Say IP address"
+      }
+    },
+    "jellyfin-offline": {
+      "title": "Jellyfin offline",
+      "storage-unavailable": "The offline storage is currently not available.",
+      "identity-mismatch": "The offline store belongs to another Jellyfin user. The files stay on disk but are neither played nor listed as complete.",
+      "can-download-false": "The Jellyfin user is not allowed to download media.",
+      "used": "Used: {{size}}",
+      "free": "Free: {{size}}",
+      "min-free": "Required reserve: {{size}}",
+      "complete": "Complete tracks: {{count}}",
+      "stale": "Stale tracks: {{count}}",
+      "target": "Storage target",
+      "target-internal": "Internal storage",
+      "auto-sync": "Sync cards automatically",
+      "auto-sync-hint": "When enabled, new or missing Jellyfin cards are downloaded automatically. The complete library is only downloaded by an explicit action.",
+      "download-cards": "Download all cards",
+      "download-library": "Download complete library",
+      "verify": "Check for stale items",
+      "clear": "Delete all offline data",
+      "clear-title": "Delete all offline data?",
+      "clear-text": "All offline tracks, albums and requests are removed. Cover pins of offline albums are released.",
+      "clear-confirm": "Delete everything",
+      "requests": "Requests",
+      "no-requests": "No requests.",
+      "open-preflight": "Review",
+      "refresh": "Refresh",
+      "preflight-title": "Confirm download",
+      "preflight-count": "Items: {{count}}",
+      "preflight-size": "Size: {{size}}",
+      "preflight-size-unknown": "Size: unknown",
+      "preflight-free": "Free space: {{size}}",
+      "preflight-no-space": "Not enough free space for this download.",
+      "preflight-no-permission": "Downloading is not allowed for this Jellyfin user.",
+      "confirm": "Start download",
+      "target-dialog-title": "Change storage target",
+      "target-dialog-text": "Offline data exists at the old target. Migrate it to the new target, leave it where it is, or delete it?",
+      "migrate": "Migrate",
+      "leave": "Leave",
+      "delete": "Delete",
+      "request-kind": {
+        "items": "Selected items",
+        "cards": "Cards",
+        "library": "Library",
+        "verify": "Verification",
+        "storage_migration": "Storage migration"
+      },
+      "request-state": {
+        "preparing": "Preparing",
+        "awaiting_confirmation": "Awaiting confirmation",
+        "queued": "Queued",
+        "running": "Running",
+        "complete": "Complete",
+        "error": "Error",
+        "cancelled": "Cancelled"
+      },
+      "errors": {
+        "busy": "Another offline request is active.",
+        "download-not-allowed": "Downloading is not allowed for this Jellyfin user.",
+        "identity-mismatch": "The offline store belongs to another Jellyfin user.",
+        "invalid-action": "Invalid storage action.",
+        "invalid-content-uri": "Invalid content URI.",
+        "invalid-target": "Invalid storage target.",
+        "not-confirmable": "The request cannot be confirmed.",
+        "not-enough-space": "Not enough free space.",
+        "not-found": "Unknown request.",
+        "not-writable": "The storage target is not writable.",
+        "storage-error": "The storage target could not be prepared.",
+        "storage-unavailable": "The offline storage is not available.",
+        "target-not-empty": "The destination target already contains offline data.",
+        "unavailable": "The storage target is unavailable."
       }
     }
   }
