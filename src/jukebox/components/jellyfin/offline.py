@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import jukebox.cfghandler
+import jukebox.plugs as plugs
 import jukebox.publishing
 
 from .offline_store import (
@@ -464,6 +465,7 @@ class JellyfinOffline:
             if request['id'] not in active_ids]
         return active + recent
 
+    @plugs.tag
     def get_status(self):
         """Return the complete offline status used by RPC and events."""
         with self._lock:
@@ -795,6 +797,7 @@ class JellyfinOffline:
             })
         return targets
 
+    @plugs.tag
     def get_storage_targets(self):
         """Return the current target, its state and all selectable targets."""
         status = self.get_status()
@@ -870,6 +873,7 @@ class JellyfinOffline:
             logger.warning("Jellyfin card auto-sync failed: %s", error)
             return None
 
+    @plugs.tag
     def download_items(self, content_uris):
         """Queue explicit downloads for album and track content URIs."""
         if not isinstance(content_uris, (list, tuple)) or not content_uris:
@@ -882,10 +886,12 @@ class JellyfinOffline:
         return self._create_download_request(
             'items', list(content_uris), 'queued')
 
+    @plugs.tag
     def prepare_cards(self):
         """Create a preflight request for all currently linked cards."""
         return self._create_download_request('cards', None, 'preparing')
 
+    @plugs.tag
     def prepare_library(self):
         """Create a preflight request for the complete Jellyfin library."""
         return self._create_download_request('library', None, 'preparing')
@@ -912,6 +918,7 @@ class JellyfinOffline:
         result.update(self.get_status())
         return result
 
+    @plugs.tag
     def confirm_download(self, request_id):
         """Confirm a prepared request and queue it for downloading."""
         with self._lock:
@@ -953,6 +960,7 @@ class JellyfinOffline:
         request = self._store.get_request(request_id)
         return request is None or request['state'] == 'cancelled'
 
+    @plugs.tag
     def cancel_download(self, request_id):
         """Stop a request and drop its unfinished assignments."""
         with self._lock:
@@ -1003,6 +1011,7 @@ class JellyfinOffline:
             if track is not None and track['state'] not in PLAYABLE_STATES:
                 store.remove_track(track_id)
 
+    @plugs.tag
     def remove_items(self, content_uris):
         """Delete offline files and index entries for the given URIs."""
         if not isinstance(content_uris, (list, tuple)) or not content_uris:
@@ -1056,6 +1065,7 @@ class JellyfinOffline:
                        for item in store.get_request_items(request['id'])):
                 self._finalize_request(request['id'])
 
+    @plugs.tag
     def clear_all(self):
         """Cancel all requests and empty the offline store."""
         with self._lock:
@@ -1075,6 +1085,7 @@ class JellyfinOffline:
         result.update(self.get_status())
         return result
 
+    @plugs.tag
     def set_auto_sync_cards(self, enabled):
         """Persist the card auto-sync switch and run it immediately."""
         self._settings.set_auto_sync_cards(bool(enabled))
@@ -1085,6 +1096,7 @@ class JellyfinOffline:
         result.update(self.get_status())
         return result
 
+    @plugs.tag
     def verify_offline(self, priority=None):
         """Queue a background verification of the offline tracks."""
         with self._lock:
@@ -1133,6 +1145,7 @@ class JellyfinOffline:
                 'invalid_action', 'Invalid storage action')
         return None
 
+    @plugs.tag
     def change_storage_target(self, target, action):
         """Switch the offline target with migrate, leave or delete."""
         validation = self._validate_storage_change(target, action)

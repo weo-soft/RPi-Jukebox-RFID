@@ -2158,6 +2158,10 @@ def enable_jellyfin(tmp_path, **extra):
              value=str(tmp_path / 'jellyfin_token.json'))
     cfg.setn('players', 'jellyfin', 'catalog_cache_file',
              value=str(tmp_path / 'cache' / 'jellyfin' / 'catalog.sqlite'))
+    cfg.setn('players', 'jellyfin', 'offline', 'path',
+             value=str(tmp_path / 'offline'))
+    cfg.setn('players', 'jellyfin', 'offline', 'target',
+             value='internal')
     for key, value in extra.items():
         cfg.setn('players', 'jellyfin', key, value=value)
     return cfg

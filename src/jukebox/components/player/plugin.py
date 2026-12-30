@@ -24,11 +24,17 @@ def initialize():
     jellyfin_backend = None
     try:
         configure_spotify(player_ctrl)
-        jellyfin_backend = configure_jellyfin(player_ctrl)
+        usb_storage = configure_usb_storage(__name__, player_ctrl)
+        jellyfin_backend = configure_jellyfin(
+            player_ctrl, plugin_module_name=__name__,
+            usb_storage=usb_storage)
+        offline_manager = getattr(
+            jellyfin_backend, 'offline_manager', None)
+        if offline_manager is not None:
+            offline_manager.start()
     finally:
         start_legacy_queue_cleanup(
             getattr(jellyfin_backend, 'stream_proxy', None))
-    usb_storage = configure_usb_storage(__name__, player_ctrl)
 
 
 @plugs.atexit

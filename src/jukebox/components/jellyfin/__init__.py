@@ -4,12 +4,14 @@ import logging
 import uuid
 
 import jukebox.cfghandler
+import jukebox.plugs as plugs
 
 from .jellyfin_api_client import DEFAULT_TIMEOUT, JellyfinApiClient
 from .jellyfin_backend import JellyfinBackend
 from .jellyfin_token_store import JellyfinTokenStore
 from .credentials import load_password
 from .catalog_store import JellyfinCatalogStore
+from .offline import JellyfinOffline, OfflineSettings
 from .stream_proxy import JellyfinStreamProxy
 
 
@@ -26,6 +28,12 @@ DEFAULT_COVER_MAX_SIZE = 300
 DEFAULT_STREAM_PROXY_BIND_ADDRESS = '127.0.0.1'
 DEFAULT_STREAM_PROXY_PORT = 5557
 DEFAULT_STREAM_PROXY_PUBLIC_URL = 'http://127.0.0.1:5557'
+
+#: Default offline store path, relative to src/jukebox.
+DEFAULT_OFFLINE_PATH = '../../shared/media/jellyfin'
+DEFAULT_OFFLINE_TARGET = 'internal'
+DEFAULT_OFFLINE_WORKERS = 2
+DEFAULT_OFFLINE_MIN_FREE_MB = 200
 
 
 def _resolve_device_id(token_store, configured):
@@ -87,7 +95,36 @@ def _positive_int(value, default):
     return parsed
 
 
-def configure_jellyfin(player_ctrl):
+def _offline_min_free_mb(value):
+    try:
+        return max(0.0, float(value))
+    except (TypeError, ValueError):
+        logger.warning(
+            "Invalid players.jellyfin.offline.min_free_mb value %r; using "
+            "%s", value, DEFAULT_OFFLINE_MIN_FREE_MB)
+        return DEFAULT_OFFLINE_MIN_FREE_MB
+
+
+def _persist_offline(cfg, key, value):
+    cfg.setn('players', 'jellyfin', 'offline', key, value=value)
+    if cfg.loaded_from is not None:
+        cfg.save(only_if_changed=True)
+
+
+def _register_offline_plugin(offline_manager, plugin_module_name):
+    if not plugin_module_name:
+        return
+    try:
+        package = plugs.loaded_as(plugin_module_name)
+        plugs.register(
+            offline_manager, name='jellyfin_offline', package=package)
+    except Exception as error:
+        logger.warning(
+            "Could not register the Jellyfin offline service: %s", error)
+
+
+def configure_jellyfin(player_ctrl, *, plugin_module_name=None,
+                       usb_storage=None):
     """Create the Jellyfin backend and register it when enabled.
 
     Registration is a no-op unless ``players.jellyfin.enabled`` is set.
@@ -137,6 +174,22 @@ def configure_jellyfin(player_ctrl):
     stream_proxy_public_url = cfg.setndefault(
         'players', 'jellyfin', 'stream_proxy', 'public_url',
         value=DEFAULT_STREAM_PROXY_PUBLIC_URL)
+    offline_path = cfg.setndefault(
+        'players', 'jellyfin', 'offline', 'path',
+        value=DEFAULT_OFFLINE_PATH)
+    offline_target = cfg.setndefault(
+        'players', 'jellyfin', 'offline', 'target',
+        value=DEFAULT_OFFLINE_TARGET)
+    offline_workers = _positive_int(
+        cfg.setndefault(
+            'players', 'jellyfin', 'offline', 'download_workers',
+            value=DEFAULT_OFFLINE_WORKERS) or DEFAULT_OFFLINE_WORKERS,
+        DEFAULT_OFFLINE_WORKERS)
+    offline_auto_sync = bool(cfg.setndefault(
+        'players', 'jellyfin', 'offline', 'auto_sync_cards', value=False))
+    offline_min_free = _offline_min_free_mb(cfg.setndefault(
+        'players', 'jellyfin', 'offline', 'min_free_mb',
+        value=DEFAULT_OFFLINE_MIN_FREE_MB))
 
     if not enabled:
         return None
@@ -174,18 +227,39 @@ def configure_jellyfin(player_ctrl):
         return None
 
     backend = None
+    offline_manager = None
     try:
+        offline_settings = OfflineSettings(
+            offline_path,
+            target=offline_target,
+            download_workers=offline_workers,
+            auto_sync_cards=offline_auto_sync,
+            min_free_mb=offline_min_free,
+            persist=lambda key, value: _persist_offline(cfg, key, value),
+        )
+        offline_manager = JellyfinOffline(
+            api, None,
+            settings=offline_settings,
+            cover_cache=getattr(player_ctrl, 'cover_cache', None),
+            usb_storage=usb_storage,
+            cover_max_size=cover_max_size,
+            start_workers=False,
+        )
         backend = JellyfinBackend(
             api, player_ctrl._get_backend('mpd'), cache_ttl,
             catalog_store=JellyfinCatalogStore(catalog_cache_file),
             cover_cache=getattr(player_ctrl, 'cover_cache', None),
             cover_max_size=cover_max_size,
-            stream_proxy=stream_proxy)
+            stream_proxy=stream_proxy,
+            offline=offline_manager)
         player_ctrl.register_backend('jellyfin', backend)
+        _register_offline_plugin(offline_manager, plugin_module_name)
     except Exception as error:
         logger.error("Could not start the Jellyfin backend: %s", error)
         if backend is not None:
             backend.exit()
+        elif offline_manager is not None:
+            offline_manager.stop()
         stream_proxy.stop()
         api.close()
         return None

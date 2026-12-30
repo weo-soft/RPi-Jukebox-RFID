@@ -171,6 +171,11 @@ class JellyfinBackend:
         """Return the stream proxy used by this backend, if any."""
         return self._stream_proxy
 
+    @property
+    def offline_manager(self):
+        """Return the offline download service used by this backend."""
+        return self._offline
+
     def _read_playback_state(self):
         path = self._playback_state_file
         if path is None:
@@ -227,6 +232,10 @@ class JellyfinBackend:
 
     def exit(self):
         """Stop the stream proxy, the status poller and the HTTP session."""
+        if self._offline is not None:
+            stop = getattr(self._offline, 'stop', None)
+            if callable(stop):
+                stop()
         if self._stream_proxy is not None:
             stop = getattr(self._stream_proxy, 'stop', None)
             if callable(stop):
