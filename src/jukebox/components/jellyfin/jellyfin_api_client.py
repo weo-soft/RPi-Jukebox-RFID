@@ -491,6 +491,18 @@ class JellyfinApiClient:
         data = self._get_json('/Items', params=params)
         return data.get('Items') or []
 
+    def get_items_by_ids(self, item_ids, fields=None) -> list:
+        """Return the metadata of several items in one list query."""
+        ids = [str(item_id) for item_id in item_ids if item_id]
+        if not ids:
+            return []
+        params = self._catalog_params(
+            Ids=','.join(ids), Recursive='false')
+        if fields:
+            params['Fields'] = fields
+        data = self._get_json('/Items', params=params)
+        return data.get('Items') or []
+
     def get_item(self, item_id: str) -> dict:
         """Return the metadata for a single item.
 
@@ -562,6 +574,72 @@ class JellyfinApiClient:
             response = session.get(
                 url,
                 headers=self._stream_headers(range_header),
+                stream=True,
+                timeout=self.timeout,
+            )
+            first_response.close()
+        return response
+
+    def get_current_user(self) -> dict:
+        """Return the authenticated user including the policy flags."""
+        user = self._get_json('/Users/Me')
+        if not isinstance(user, dict):
+            return {}
+        policy = user.get('Policy')
+        if isinstance(policy, dict):
+            user = dict(user)
+            user['Policy'] = dict(policy)
+        return user
+
+    def user_can_download(self):
+        """Return whether the current user may download, or None if unknown."""
+        try:
+            user = self.get_current_user()
+        except requests.RequestException:
+            return None
+        policy = user.get('Policy') if isinstance(user, dict) else None
+        if not isinstance(policy, dict):
+            return None
+        value = policy.get('EnableContentDownloading')
+        if isinstance(value, bool):
+            return value
+        return None
+
+    def open_download(self, item_id: str, *,
+                      range_start: Optional[int] = None,
+                      etag: Optional[str] = None):
+        """Open a streamed GET response for the original item file.
+
+        The access token stays in the Authorization header. A partial
+        download can resume with a Range header; ``etag`` turns it into an
+        ``If-Range`` request so a changed server file is sent completely
+        instead of being appended to the old partial file.
+        """
+        self._ensure_auth()
+        url = f'{self.host}/Items/{quote(item_id, safe="")}/Download'
+        headers = {
+            'Authorization': _auth_header(
+                self._device_id, self._access_token),
+        }
+        if range_start is not None:
+            headers['Range'] = f'bytes={int(range_start)}-'
+        if etag:
+            headers['If-Range'] = str(etag)
+        session = self._stream_session()
+        rejected_token = self._access_token
+        response = session.get(
+            url,
+            headers=headers,
+            stream=True,
+            timeout=self.timeout,
+        )
+        if response.status_code == 401 and self._refresh_auth(rejected_token):
+            first_response = response
+            headers['Authorization'] = _auth_header(
+                self._device_id, self._access_token)
+            response = session.get(
+                url,
+                headers=headers,
                 stream=True,
                 timeout=self.timeout,
             )

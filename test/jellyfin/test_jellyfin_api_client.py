@@ -952,3 +952,114 @@ def test_probe_returns_first_successful_candidate_despite_delay():
     )
 
     assert found == 'http://a:8096'
+
+
+def test_get_current_user_returns_policy(make_client):
+    session = FakeSession([FakeResponse({
+        'Id': USER_ID,
+        'Policy': {'EnableContentDownloading': True},
+    })])
+    client = make_client(session)
+
+    user = client.get_current_user()
+
+    assert user['Policy']['EnableContentDownloading'] is True
+    assert session.calls[0][1] == f'{HOST}/Users/Me'
+
+
+def test_user_can_download_reports_policy_values(make_client):
+    client = make_client(FakeSession([FakeResponse(
+        {'Policy': {'EnableContentDownloading': False}})]))
+    assert client.user_can_download() is False
+
+    client = make_client(FakeSession([FakeResponse({'Policy': {}})]))
+    assert client.user_can_download() is None
+
+    client = make_client(
+        FakeSession([requests.ConnectionError('offline')]))
+    assert client.user_can_download() is None
+
+
+def test_get_items_by_ids_batches_the_ids_and_fields(make_client):
+    session = FakeSession([FakeResponse({'Items': [{'Id': 'track-1'}]})])
+    client = make_client(session)
+
+    items = client.get_items_by_ids(
+        ['track-1', 'track-2'], fields='MediaSources')
+
+    assert items == [{'Id': 'track-1'}]
+    _, url, params, _ = session.calls[0]
+    assert url == f'{HOST}/Items'
+    assert params['Ids'] == 'track-1,track-2'
+    assert params['Fields'] == 'MediaSources'
+    assert client.get_items_by_ids([]) == []
+
+
+def test_open_download_requests_the_original_file_with_range(token_store):
+    stream_session = FakeStreamSession([FakeStreamResponse(
+        status=206,
+        headers={
+            'Content-Type': 'audio/mpeg',
+            'Content-Range': 'bytes 10-19/100',
+        },
+        chunks=[b'0123456789'])])
+    client = JellyfinApiClient(
+        HOST, username=USERNAME, password=PASSWORD,
+        session=FakeSession([]),
+        token_store=token_store,
+        stream_session_factory=lambda: stream_session,
+    )
+
+    response = client.open_download(
+        'track-1', range_start=10, etag='source-etag')
+
+    assert response.status_code == 206
+    request = stream_session.calls[0]
+    assert request['url'] == f'{HOST}/Items/track-1/Download'
+    assert 'ApiKey' not in request['url']
+    assert 'secret' not in request['url'].lower()
+    assert request['headers']['Range'] == 'bytes=10-'
+    assert request['headers']['If-Range'] == 'source-etag'
+    assert f'Token="{USER_TOKEN}"' in request['headers']['Authorization']
+    assert request['stream'] is True
+
+
+def test_open_download_relogs_in_after_an_expired_token(token_store):
+    login_session = FakeSession([
+        FakeResponse({'AccessToken': 'renewed-token', 'User': {'Id': USER_ID}}),
+    ])
+    expired = FakeStreamResponse(status=401)
+    stream_session = FakeStreamSession([
+        expired,
+        FakeStreamResponse(headers={'Content-Type': 'audio/flac'}),
+    ])
+    client = JellyfinApiClient(
+        HOST, username=USERNAME, password=PASSWORD,
+        session=login_session,
+        token_store=token_store,
+        stream_session_factory=lambda: stream_session,
+    )
+
+    response = client.open_download('track-1')
+
+    assert response.status_code == 200
+    assert expired.closed
+    assert len(stream_session.calls) == 2
+    assert 'Token="renewed-token"' in (
+        stream_session.calls[1]['headers']['Authorization'])
+
+
+def test_open_download_passes_http_errors_through(token_store):
+    stream_session = FakeStreamSession([
+        FakeStreamResponse(status=403),
+        FakeStreamResponse(status=404),
+    ])
+    client = JellyfinApiClient(
+        HOST, username=USERNAME, password=PASSWORD,
+        session=FakeSession([]),
+        token_store=token_store,
+        stream_session_factory=lambda: stream_session,
+    )
+
+    assert client.open_download('track-1').status_code == 403
+    assert client.open_download('track-1').status_code == 404
