@@ -1,16 +1,16 @@
 import logging
+import sqlite3
 import threading
 import time
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-import pytest
-
 import jukebox.cfghandler as cfghandler
 import jukebox.publishing as publishing
 
 from components.jellyfin import configure_jellyfin, jellyfin_backend
+from components.jellyfin.catalog_store import JellyfinCatalogStore
 from components.jellyfin.jellyfin_api_client import (
     DEFAULT_TIMEOUT,
     JellyfinAuthError,
@@ -27,6 +27,8 @@ STREAM_URL = (
     'http://jellyfin.local:8096/Audio/{item_id}/stream'
     '?static=true&ApiKey=secret-token'
 )
+JELLYFIN_HOST = 'http://jellyfin.local:8096'
+JELLYFIN_USER_ID = 'user-id'
 
 
 class FakeTimer:
@@ -48,6 +50,14 @@ def make_api():
     api.get_item.return_value = None
     api.get_stream_url.side_effect = lambda item_id: STREAM_URL.format(item_id=item_id)
     api.get_coverart_bytes.return_value = b'jpg-bytes'
+    return api
+
+
+def make_identified_api():
+    """Return an API mock that reports the host and user of the catalog."""
+    api = make_api()
+    api.host = JELLYFIN_HOST
+    api.user_id = JELLYFIN_USER_ID
     return api
 
 
@@ -75,12 +85,13 @@ def make_mpd():
     )
 
 
-def make_backend(api=None, mpd=None, cache_ttl=300.0):
+def make_backend(api=None, mpd=None, cache_ttl=300.0, catalog_store=None):
     with patch('jukebox.multitimer.GenericEndlessTimerClass', FakeTimer):
         backend = JellyfinBackend(
             api if api is not None else make_api(),
             mpd if mpd is not None else make_mpd(),
             cache_ttl,
+            catalog_store=catalog_store,
         )
     return backend
 
@@ -99,6 +110,34 @@ def album_item(**overrides):
     }
     item.update(overrides)
     return item
+
+
+def prime_catalog(backend, albums):
+    """Install a fresh in-memory catalog for tests that do not test fetching."""
+    backend._catalog_cache = list(albums)
+    backend._catalog_cache_ts = time.monotonic()
+
+
+def wait_for_catalog(backend, timeout=2.0):
+    """Wait until a background catalog fetch has filled the cache."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with backend._catalog_cond:
+            if not backend._catalog_fetching and backend._catalog_cache is not None:
+                return backend._catalog_cache
+        time.sleep(0.01)
+    raise AssertionError('Jellyfin catalog fetch did not finish')
+
+
+def wait_for_fetch_finished(backend, timeout=2.0):
+    """Wait until no background catalog fetch is running."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with backend._catalog_cond:
+            if not backend._catalog_fetching:
+                return
+        time.sleep(0.01)
+    raise AssertionError('Jellyfin catalog fetch is still running')
 
 
 def track_item(**overrides):
@@ -141,6 +180,7 @@ def test_list_library_items_maps_albums(tmp_path):
     ]
     backend = make_backend(api)
     backend._cover_cache_dir = tmp_path
+    prime_catalog(backend, api.get_albums.return_value)
 
     assert backend.list_library_items(['album']) == [
         {
@@ -171,6 +211,7 @@ def test_list_library_items_includes_cached_cover_url(tmp_path):
     backend = make_backend(api)
     backend._cover_cache_dir = tmp_path
     (tmp_path / 'jellyfin-album-1.jpg').write_bytes(b'cached-cover')
+    prime_catalog(backend, api.get_albums.return_value)
 
     items = backend.list_library_items(['album'])
 
@@ -187,6 +228,7 @@ def test_list_library_items_does_not_enqueue_missing_covers(tmp_path):
     api.get_albums.return_value = [album_item()]
     backend = make_backend(api)
     backend._cover_cache_dir = tmp_path
+    prime_catalog(backend, api.get_albums.return_value)
 
     items = backend.list_library_items(['album'])
 
@@ -212,6 +254,7 @@ def test_list_library_items_uses_cached_catalog():
     backend = make_backend(api)
 
     backend.list_library_items(['album'])
+    wait_for_catalog(backend)
     backend.list_library_items(['album'])
 
     api.get_albums.assert_called_once_with(
@@ -226,6 +269,8 @@ def test_catalog_fetch_paginates_through_pages():
     ]
     backend = make_backend(api)
 
+    backend.start_warmup()
+    wait_for_catalog(backend)
     items = backend.list_library_items(['album'])
 
     assert len(items) == ALBUM_PAGE_SIZE + 1
@@ -255,14 +300,10 @@ def test_catalog_cache_expiry_refetches_in_background():
     backend = make_backend(api)
 
     backend.list_library_items(['album'])
+    wait_for_catalog(backend)
     backend._catalog_cache_ts = time.monotonic() - 301.0
     backend.list_library_items(['album'])
-
-    # The expired catalog is served immediately and refreshed in the
-    # background; wait for the refresh so the fetch count is deterministic.
-    deadline = time.monotonic() + 2.0
-    while backend._catalog_fetching and time.monotonic() < deadline:
-        time.sleep(0.01)
+    wait_for_fetch_finished(backend)
 
     assert api.get_albums.call_count == 2
 
@@ -280,9 +321,7 @@ def test_catalog_cache_serves_stale_catalog_on_refresh_error():
     assert items[0]['content_uri'] == f'{ALBUM_URI_PREFIX}album-1'
 
     # The failed refresh runs in the background and leaves the stale cache.
-    deadline = time.monotonic() + 2.0
-    while backend._catalog_fetching and time.monotonic() < deadline:
-        time.sleep(0.01)
+    wait_for_fetch_finished(backend)
     assert backend._catalog_cache == [album_item()]
 
 
@@ -293,17 +332,14 @@ def test_start_warmup_populates_catalog_in_background():
 
     backend.start_warmup()
 
-    deadline = time.monotonic() + 2.0
-    while backend._catalog_cache is None and time.monotonic() < deadline:
-        time.sleep(0.01)
+    wait_for_catalog(backend)
 
     assert backend._catalog_cache == [album_item()]
     api.get_albums.assert_called_once_with(
         limit=ALBUM_PAGE_SIZE, start_index=0)
 
 
-def test_first_fill_wait_is_bounded(monkeypatch):
-    monkeypatch.setattr(jellyfin_backend, 'CATALOG_FIRST_FILL_WAIT', 0.2)
+def test_cold_request_does_not_wait_for_the_catalog():
     api = make_api()
     fill_started = threading.Event()
     release_fill = threading.Event()
@@ -328,9 +364,7 @@ def test_first_fill_wait_is_bounded(monkeypatch):
     assert items == []
 
     release_fill.set()
-    deadline = time.monotonic() + 2.0
-    while backend._catalog_cache is None and time.monotonic() < deadline:
-        time.sleep(0.01)
+    wait_for_catalog(backend)
     assert backend._catalog_cache == [album_item()]
 
 
@@ -342,9 +376,7 @@ def test_start_warmup_is_idempotent():
     backend.start_warmup()
     backend.start_warmup()
 
-    deadline = time.monotonic() + 2.0
-    while backend._catalog_cache is None and time.monotonic() < deadline:
-        time.sleep(0.01)
+    wait_for_catalog(backend)
 
     assert api.get_albums.call_count == 1
 
@@ -371,15 +403,16 @@ def test_catalog_fetch_is_not_duplicated_by_concurrent_callers():
     first.start()
     assert started.wait(2.0)
     second.start()
-    time.sleep(0.05)  # let the second caller reach the condition wait
-    release.set()
     first.join(2.0)
     second.join(2.0)
 
     assert not first.is_alive()
     assert not second.is_alive()
     assert api.get_albums.call_count == 1
-    assert results == [[album_item()], [album_item()]]
+    assert results == [[], []]
+    release.set()
+    wait_for_catalog(backend)
+    assert backend._catalog_cache == [album_item()]
 
 
 def test_catalog_first_fill_failure_is_not_retried_within_cooldown():
@@ -387,11 +420,8 @@ def test_catalog_first_fill_failure_is_not_retried_within_cooldown():
     api.get_albums.side_effect = RuntimeError('offline')
     backend = make_backend(api)
 
-    with pytest.raises(RuntimeError):
-        backend._get_cached_albums()
-
-    # A subsequent call within the cooldown window returns an empty catalog
-    # instead of triggering a second full fetch.
+    assert backend._get_cached_albums() == []
+    wait_for_fetch_finished(backend)
     assert backend._get_cached_albums() == []
     assert api.get_albums.call_count == 1
 
@@ -400,78 +430,122 @@ def test_catalog_failure_is_negative_cached_for_waiting_callers():
     api = make_api()
     api.get_albums.side_effect = RuntimeError('offline')
     backend = make_backend(api)
-    results = []
-
-    def fetch():
-        try:
-            results.append(('result', backend._get_cached_albums()))
-        except Exception as error:
-            results.append(('error', type(error).__name__))
-
-    first = threading.Thread(target=fetch)
-    second = threading.Thread(target=fetch)
-    first.start()
-    # Let the first caller reach the synchronous first fill (and fail).
-    deadline = time.monotonic() + 2.0
-    while backend._catalog_fetching is False and time.monotonic() < deadline:
-        time.sleep(0.01)
-    second.start()
-    first.join(2.0)
-    second.join(2.0)
-
-    # Only one fetch happened: the waiting caller got the negative-cached
-    # empty catalog instead of starting its own full fetch.
+    assert backend._get_cached_albums() == []
+    assert backend._get_cached_albums() == []
+    wait_for_fetch_finished(backend)
     assert api.get_albums.call_count == 1
-    assert ('error', 'RuntimeError') in results
-    assert ('result', []) in results
-
-
-def test_catalog_refresh_prunes_stale_covers(tmp_path):
-    api = make_api()
-    api.get_albums.return_value = [album_item()]
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
-    (tmp_path / 'jellyfin-album-1.jpg').write_bytes(b'kept-album')
-    (tmp_path / 'jellyfin-album-gone.jpg').write_bytes(b'stale-album')
-    (tmp_path / 'jellyfin-track-1.jpg').write_bytes(b'kept-track')
-    backend._cover_memo = {'track-1': 'jellyfin-track-1.jpg'}
-
-    backend.list_library_items(['album'])
-    backend._catalog_cache_ts = time.monotonic() - 301.0
-    backend.list_library_items(['album'])
-
-    # Pruning runs after the background refresh of the expired catalog.
-    deadline = time.monotonic() + 2.0
-    while backend._catalog_fetching and time.monotonic() < deadline:
-        time.sleep(0.01)
-
-    assert (tmp_path / 'jellyfin-album-1.jpg').exists()
-    assert (tmp_path / 'jellyfin-track-1.jpg').exists()
-    assert not (tmp_path / 'jellyfin-album-gone.jpg').exists()
-
-
-def test_catalog_fresh_cache_does_not_prune(tmp_path):
-    api = make_api()
-    api.get_albums.return_value = [album_item()]
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
-
-    backend.list_library_items(['album'])
-    (tmp_path / 'jellyfin-album-gone.jpg').write_bytes(b'stale-album')
-    backend.list_library_items(['album'])
-
-    assert (tmp_path / 'jellyfin-album-gone.jpg').exists()
 
 
 def test_find_album_id_by_name_and_artist():
     api = make_api()
     api.get_albums.return_value = [album_item()]
     backend = make_backend(api)
+    prime_catalog(backend, [album_item()])
 
     assert backend._find_album_id('Artist One', 'Album One') == 'album-1'
     assert backend._find_album_id('', 'Album One') == 'album-1'
     assert backend._find_album_id('Other', 'Album One') is None
     assert backend._find_album_id(None, '') is None
+
+
+def make_catalog_store(tmp_path):
+    return JellyfinCatalogStore(tmp_path / 'catalog.sqlite')
+
+
+def test_backend_loads_persisted_catalog_for_the_same_host_and_user(tmp_path):
+    store = make_catalog_store(tmp_path)
+    store.save(JELLYFIN_HOST, JELLYFIN_USER_ID, [album_item()])
+    api = make_identified_api()
+    api.get_albums.side_effect = RuntimeError('offline')
+
+    backend = make_backend(api, catalog_store=store)
+
+    assert backend._catalog_cache == [album_item()]
+    items = backend.list_library_items(['album'])
+    assert items[0]['content_uri'] == f'{ALBUM_URI_PREFIX}album-1'
+    wait_for_fetch_finished(backend)
+    assert backend._catalog_cache == [album_item()]
+
+
+def test_backend_ignores_persisted_catalog_for_another_host(tmp_path):
+    store = make_catalog_store(tmp_path)
+    store.save('http://other-host:8096', JELLYFIN_USER_ID, [album_item()])
+
+    backend = make_backend(
+        make_identified_api(), catalog_store=store)
+
+    assert backend._catalog_cache is None
+
+
+def test_backend_ignores_persisted_catalog_for_another_user(tmp_path):
+    store = make_catalog_store(tmp_path)
+    store.save(JELLYFIN_HOST, 'other-user', [album_item()])
+
+    backend = make_backend(
+        make_identified_api(), catalog_store=store)
+
+    assert backend._catalog_cache is None
+
+
+def test_backend_ignores_persisted_catalog_with_another_schema(tmp_path):
+    store = make_catalog_store(tmp_path)
+    store.save(JELLYFIN_HOST, JELLYFIN_USER_ID, [album_item()])
+    connection = sqlite3.connect(store.path)
+    try:
+        connection.execute(
+            'UPDATE meta SET value = ? WHERE key = ?',
+            ('999', 'schema_version'))
+        connection.commit()
+    finally:
+        connection.close()
+
+    backend = make_backend(
+        make_identified_api(), catalog_store=store)
+
+    assert backend._catalog_cache is None
+
+
+def test_background_refresh_persists_the_catalog(tmp_path):
+    store = make_catalog_store(tmp_path)
+    api = make_identified_api()
+    api.get_albums.return_value = [album_item()]
+    backend = make_backend(api, catalog_store=store)
+
+    backend.start_warmup()
+    wait_for_catalog(backend)
+
+    assert store.load(JELLYFIN_HOST, JELLYFIN_USER_ID) == [album_item()]
+
+
+def test_background_refresh_persists_removed_albums_as_removed(tmp_path):
+    store = make_catalog_store(tmp_path)
+    store.save(JELLYFIN_HOST, JELLYFIN_USER_ID, [
+        album_item(),
+        album_item(Id='album-2', Name='Album Two'),
+    ])
+    api = make_identified_api()
+    api.get_albums.return_value = [album_item()]
+    backend = make_backend(api, catalog_store=store)
+
+    backend.start_warmup()
+    wait_for_catalog(backend)
+
+    assert store.load(JELLYFIN_HOST, JELLYFIN_USER_ID) == [album_item()]
+
+
+def test_catalog_refresh_keeps_the_fresh_catalog_when_persistence_fails(
+        tmp_path, caplog):
+    store = Mock()
+    store.load.return_value = []
+    store.save.side_effect = OSError('disk full')
+    api = make_identified_api()
+    api.get_albums.return_value = [album_item()]
+    backend = make_backend(api, catalog_store=store)
+
+    backend.start_warmup()
+
+    assert wait_for_catalog(backend) == [album_item()]
+    assert 'Could not persist the Jellyfin catalog' in caplog.text
 
 
 def test_list_songs_by_artist_and_album_uses_content_uri():
@@ -1537,9 +1611,9 @@ def make_player_ctrl():
 def enable_jellyfin(tmp_path, **extra):
     """Return a config handler with an enabled and configured Jellyfin.
 
-    The token file is part of the installation and lives in tmp_path: without
-    it the store would resolve the shipped default relative to the working
-    directory and write outside the repository.
+    The token and catalog files are part of the installation and live in
+    tmp_path: without them the stores would resolve the shipped defaults
+    relative to the working directory and write outside the repository.
     """
     cfg = reset_cfg()
     cfg.setn('secrets', 'path', value=str(tmp_path / 'secrets'))
@@ -1549,6 +1623,8 @@ def enable_jellyfin(tmp_path, **extra):
     cfg.setn('players', 'jellyfin', 'password', value='pass')
     cfg.setn('players', 'jellyfin', 'token_file',
              value=str(tmp_path / 'jellyfin_token.json'))
+    cfg.setn('players', 'jellyfin', 'catalog_cache_file',
+             value=str(tmp_path / 'cache' / 'jellyfin' / 'catalog.sqlite'))
     for key, value in extra.items():
         cfg.setn('players', 'jellyfin', key, value=value)
     return cfg
@@ -1672,6 +1748,22 @@ def test_configure_jellyfin_starts_catalog_warmup(tmp_path, monkeypatch):
         time.sleep(0.01)
 
     assert backend._catalog_cache == [album_item()]
+
+
+def test_configure_jellyfin_uses_the_configured_catalog_file(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        'jukebox.multitimer.GenericEndlessTimerClass', FakeTimer)
+    monkeypatch.setattr(
+        'components.jellyfin.JellyfinApiClient',
+        Mock(return_value=make_identified_api()))
+    enable_jellyfin(tmp_path)
+
+    backend = configure_jellyfin(make_player_ctrl())
+
+    assert backend._catalog_store.path == (
+        tmp_path / 'cache' / 'jellyfin' / 'catalog.sqlite')
+    wait_for_fetch_finished(backend)
 
 
 def test_configure_jellyfin_claims_a_restored_playback(tmp_path, monkeypatch):

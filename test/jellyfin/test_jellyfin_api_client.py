@@ -442,6 +442,50 @@ def test_get_albums(make_client):
     assert params['Recursive'] == 'true'
 
 
+def test_get_albums_page_returns_the_query_result_envelope(make_client):
+    session = FakeSession([FakeResponse({
+        'Items': [{'Id': 'album-1'}],
+        'TotalRecordCount': 120,
+        'StartIndex': 50,
+    })])
+    client = make_client(session)
+
+    assert client.get_albums_page(limit=50, start_index=50) == {
+        'Items': [{'Id': 'album-1'}],
+        'TotalRecordCount': 120,
+        'StartIndex': 50,
+    }
+
+
+def test_get_albums_page_without_query_result_metadata(make_client):
+    session = FakeSession([FakeResponse({})])
+    client = make_client(session)
+
+    assert client.get_albums_page(limit=50, start_index=50) == {
+        'Items': [],
+        'TotalRecordCount': None,
+        'StartIndex': 50,
+    }
+
+
+def test_get_albums_returns_the_page_items(make_client):
+    client = make_client(FakeSession([]))
+    calls = []
+
+    def page(limit=None, start_index=None):
+        calls.append((limit, start_index))
+        return {
+            'Items': [{'Id': 'album-1'}],
+            'TotalRecordCount': 1,
+            'StartIndex': 0,
+        }
+
+    client.get_albums_page = page
+
+    assert client.get_albums(limit=10, start_index=5) == [{'Id': 'album-1'}]
+    assert calls == [(10, 5)]
+
+
 def test_catalog_payload_flags_on_albums(make_client):
     session = FakeSession([FakeResponse({'Items': []})])
     client = make_client(session)

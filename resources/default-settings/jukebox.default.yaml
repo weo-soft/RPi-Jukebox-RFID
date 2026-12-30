@@ -131,6 +131,8 @@ players:
     # and stores it in token_file. Set it explicitly when several boxes share
     # the same Jellyfin user, or on a cloned SD card image.
     device_id: ''
+    # SQLite file that keeps the album catalog between daemon restarts.
+    catalog_cache_file: ../../shared/cache/jellyfin/catalog.sqlite
     # Seconds the album catalog is cached before a refresh. Larger values
     # reduce Jellyfin load on a Raspberry Pi; new/removed albums are only
     # picked up after the cache expires.

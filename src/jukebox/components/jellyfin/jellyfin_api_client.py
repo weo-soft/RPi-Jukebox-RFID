@@ -306,6 +306,11 @@ class JellyfinApiClient:
         self._session.headers['Authorization'] = _auth_header(
             self._device_id, token)
 
+    @property
+    def user_id(self):
+        """Return the id of the authenticated user, if known."""
+        return self._user_id
+
     # ------------------------------------------------------------------
     # Authentication
     # ------------------------------------------------------------------
@@ -446,8 +451,9 @@ class JellyfinApiClient:
         data = self._get_json('/Items', params=params)
         return data.get('Items') or []
 
-    def get_albums(self, limit: Optional[int] = None, start_index: Optional[int] = None) -> list:
-        """Return all music albums on the server (recursive query)."""
+    def get_albums_page(self, limit: Optional[int] = None,
+                        start_index: Optional[int] = None) -> dict:
+        """Return one catalog page including its QueryResult metadata."""
         params = self._catalog_params(
             includeItemTypes='MusicAlbum',
             Recursive='true',
@@ -457,7 +463,18 @@ class JellyfinApiClient:
         if start_index is not None:
             params['StartIndex'] = start_index
         data = self._get_json('/Items', params=params)
-        return data.get('Items') or []
+        if not isinstance(data, dict):
+            data = {}
+        return {
+            'Items': data.get('Items') or [],
+            'TotalRecordCount': data.get('TotalRecordCount'),
+            'StartIndex': data.get('StartIndex', start_index),
+        }
+
+    def get_albums(self, limit: Optional[int] = None,
+                   start_index: Optional[int] = None) -> list:
+        """Return all music albums on the server (recursive query)."""
+        return self.get_albums_page(limit, start_index).get('Items') or []
 
     def get_album_children(self, album_id: str) -> list:
         """Return the audio items directly inside an album."""

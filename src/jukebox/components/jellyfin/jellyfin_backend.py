@@ -50,12 +50,6 @@ RESTORE_TIMEOUT = 300.0
 #: server that just proved unreachable.
 CATALOG_RETRY_DELAY = 30.0
 
-#: Longest a caller waits for the very first catalog fill. That fill covers the
-#: whole library and takes far longer than a library request should wait on a
-#: cold start, so a request that arrives earlier receives the catalog that is
-#: available and the fill finishes in the background.
-CATALOG_FIRST_FILL_WAIT = 3.0
-
 #: Matches the item id inside a Jellyfin stream URL, e.g.
 #: ``http://host/Audio/<id>/stream?static=true&ApiKey=...``. Used to recover
 #: track metadata when MPD reports a normalized variant of the stream URL.
@@ -85,9 +79,10 @@ def component_id_from_uri(uri, prefix=None):
 class JellyfinBackend:
     """Duck-typed player backend exposing a Jellyfin catalog and MPD playback."""
 
-    def __init__(self, api, mpd, cache_ttl=300.0):
+    def __init__(self, api, mpd, cache_ttl=300.0, catalog_store=None):
         self._api = api
         self._mpd = mpd
+        self._catalog_store = catalog_store
         self._active = False
         # stream URL -> {uri, title, artist, album, duration, track, item_id}
         self._stream_to_track = {}
@@ -104,6 +99,14 @@ class JellyfinBackend:
         self._unmapped_stream_warnings = set()
         self._catalog_cache = None
         self._catalog_cache_ts = 0.0
+        if catalog_store is not None:
+            host = getattr(api, 'host', None)
+            user_id = getattr(api, 'user_id', None)
+            if (isinstance(host, str) and host
+                    and isinstance(user_id, str) and user_id):
+                stored = catalog_store.load(host, user_id)
+                if stored:
+                    self._catalog_cache = stored
         self._cache_ttl = float(cache_ttl or 300)
         # Catalog cache access is guarded by a condition so a large library is
         # fetched by at most one thread at a time (background warm-up vs. RPC
@@ -196,78 +199,40 @@ class JellyfinBackend:
         return items
 
     def _get_cached_albums(self):
-        """Return the album catalog, refreshing it when the TTL expired.
-
-        At most one thread fetches the catalog at a time. An expired catalog
-        is refreshed in the background and the stale data is served meanwhile,
-        so the WebApp/RPC path is never blocked for the full fetch duration.
-        A caller that arrives during the very first fill waits at most
-        :data:`CATALOG_FIRST_FILL_WAIT` seconds and then receives the catalog
-        that is available, because that fill covers the whole library.
-
-        A failed fill is negative-cached for :data:`CATALOG_RETRY_DELAY`
-        seconds: during that window the stale catalog (or an empty list on the
-        very first fill) is served instead of every caller starting a new full
-        fetch against a server that just proved unreachable.
-        """
-        first_fill_deadline = time.monotonic() + CATALOG_FIRST_FILL_WAIT
+        """Return the catalog and refresh an expired one in the background."""
         with self._catalog_cond:
-            while True:
-                now = time.monotonic()
-                if (self._catalog_cache is not None
-                        and now - self._catalog_cache_ts < self._cache_ttl):
-                    return self._catalog_cache
-                if self._catalog_cache is not None:
-                    if now < self._catalog_fetch_error_until:
-                        # The last refresh failed recently; serve the stale
-                        # cache instead of spawning another refresh.
-                        return self._catalog_cache
-                    if self._catalog_fetching:
-                        # In-flight refresh with a stale catalog: serve the
-                        # stale data instead of blocking on the network.
-                        return self._catalog_cache
-                    # Expired: refresh in the background, serve stale data.
-                    self._catalog_fetching = True
-                    threading.Thread(
-                        target=self._refresh_albums_worker,
-                        name='jellyfin.catalog_refresh',
-                        daemon=True,
-                    ).start()
-                    return self._catalog_cache
-                if now < self._catalog_fetch_error_until:
-                    # The last first-fill attempt failed; do not hammer the
-                    # server with another full catalog fetch.
-                    return []
-                if self._catalog_fetching:
-                    # First fill (start-up warm-up) still in progress. Waiting
-                    # for it would hold the request for the whole library.
-                    remaining = first_fill_deadline - now
-                    if remaining <= 0:
-                        logger.warning(
-                            "Jellyfin catalog is still being fetched; serving "
-                            "an empty catalog for this request")
-                        return []
-                    self._catalog_cond.wait(remaining)
-                    continue
-                self._catalog_fetching = True
-                break
-        return self._fetch_and_store_albums()
+            now = time.monotonic()
+            if (self._catalog_cache is not None
+                    and now - self._catalog_cache_ts < self._cache_ttl):
+                return self._catalog_cache
+            if now < self._catalog_fetch_error_until:
+                return self._catalog_cache or []
+            if self._catalog_fetching:
+                return self._catalog_cache or []
+            self._catalog_fetching = True
+            threading.Thread(
+                target=self._refresh_albums_worker,
+                name='jellyfin.catalog_refresh',
+                daemon=True,
+            ).start()
+            return self._catalog_cache or []
 
     def _fetch_and_store_albums(self):
         """Fetch the catalog and publish it to the cache (fetcher thread)."""
         try:
             albums = self._fetch_all_albums()
+            self._store_catalog(albums)
         except Exception as error:
             with self._catalog_cond:
                 self._catalog_fetching = False
                 self._catalog_fetch_error_until = (
                     time.monotonic() + CATALOG_RETRY_DELAY)
                 self._catalog_cond.notify_all()
-                if self._catalog_cache is not None:
-                    logger.warning(
-                        "Jellyfin catalog refresh failed; serving cached catalog: %s",
-                        error)
-                    return self._catalog_cache
+            logger.warning(
+                "Jellyfin catalog refresh failed; serving cached catalog: %s",
+                error)
+            if self._catalog_cache is not None:
+                return self._catalog_cache
             raise
         with self._catalog_cond:
             self._catalog_cache = albums
@@ -275,7 +240,6 @@ class JellyfinBackend:
             self._catalog_fetching = False
             self._catalog_fetch_error_until = 0.0
             self._catalog_cond.notify_all()
-        self._prune_stale_covers()
         return albums
 
     def _refresh_albums_worker(self):
@@ -285,76 +249,79 @@ class JellyfinBackend:
         except Exception as error:
             logger.warning("Jellyfin catalog background refresh failed: %s", error)
 
-    def _prune_stale_covers(self):
-        """Delete cached cover files whose item left the library.
-
-        Runs after a successful catalog refresh. A cover file is kept when
-        its item is part of the current album catalog or was referenced in
-        this session; every other cached cover (e.g. from an album that was
-        removed on the server) is deleted. Track covers are re-downloaded
-        lazily when needed again.
-        """
-        if not self._cover_cache_dir.is_dir():
+    def _store_catalog(self, albums):
+        """Persist the catalog for the authenticated host and user."""
+        if self._catalog_store is None:
             return
-        album_ids = {
-            album.get('Id')
-            for album in self._catalog_cache or []
-            if album.get('Id')
-        }
-        removed = 0
-        for path in self._cover_cache_dir.glob('jellyfin-*.jpg'):
-            item_id = path.stem[len('jellyfin-'):]
-            if item_id in album_ids or item_id in self._cover_memo:
-                continue
-            try:
-                path.unlink()
-                removed += 1
-            except OSError as error:
-                logger.warning(
-                    "Could not remove stale Jellyfin cover %s: %s", path, error)
-        if removed:
-            logger.info("Removed %d stale Jellyfin cover file(s)", removed)
+        host = getattr(self._api, 'host', None)
+        user_id = getattr(self._api, 'user_id', None)
+        if (not isinstance(host, str) or not host
+                or not isinstance(user_id, str) or not user_id):
+            logger.warning(
+                "Cannot persist the Jellyfin catalog: host or user id unknown")
+            return
+        try:
+            self._catalog_store.save(host, user_id, albums)
+        except Exception as error:
+            # The freshly fetched catalog is still usable in memory when the
+            # disk cannot take it; the next successful save catches up.
+            logger.warning(
+                "Could not persist the Jellyfin catalog: %s", error)
 
     def _fetch_all_albums(self):
-        """Fetch the full album catalog in bounded pages.
-
-        Requests a page of :data:`ALBUM_PAGE_SIZE` albums at a time so a
-        large library never needs a single oversized request. Stops as soon
-        as a page is shorter than the page size or a server keeps returning
-        the identical page (i.e. it ignores the ``StartIndex``/``Limit``
-        parameters), which would otherwise loop forever.
-        """
+        """Fetch the full album catalog in bounded pages."""
         albums = []
         start_index = 0
         previous_page = []
         while True:
-            page = self._api.get_albums(
-                limit=ALBUM_PAGE_SIZE, start_index=start_index)
+            page, total = self._fetch_album_page(
+                ALBUM_PAGE_SIZE, start_index)
             albums.extend(page)
-            if len(page) < ALBUM_PAGE_SIZE:
-                break
+            try:
+                total = int(total) if total is not None else None
+            except (TypeError, ValueError):
+                total = None
+            if total is not None:
+                start_index += len(page)
+                if not page or start_index >= total:
+                    break
+            else:
+                if len(page) < ALBUM_PAGE_SIZE:
+                    break
+                start_index += ALBUM_PAGE_SIZE
             if page == previous_page:
                 logger.warning(
                     "Jellyfin returned the identical catalog page for "
                     "StartIndex=%d; stopping pagination", start_index)
                 break
             previous_page = page
-            start_index += ALBUM_PAGE_SIZE
         return albums
+
+    def _fetch_album_page(self, limit, start_index):
+        """Fetch one page and its total count when the client provides one."""
+        get_page = getattr(self._api, 'get_albums_page', None)
+        if callable(get_page):
+            data = get_page(limit, start_index)
+            if isinstance(data, dict) and isinstance(data.get('Items'), list):
+                return data.get('Items') or [], data.get('TotalRecordCount')
+        return (self._api.get_albums(
+            limit=limit, start_index=start_index) or [], None)
 
     def start_warmup(self):
         """Prefetch the album catalog in the background at startup.
 
         With 1000+ albums the initial catalog fetch takes ~18 s on a local
         network. Warm-up runs only once and never on the RPC/plugin-call
-        thread, so a WebApp ``libraryItems`` request that arrives while the
-        fill is still running waits at most :data:`CATALOG_FIRST_FILL_WAIT`
-        seconds and otherwise is served from the warm cache.
+        thread; a WebApp ``libraryItems`` request that arrives while the fill
+        is still running is served from the catalog available at that time.
         """
         with self._catalog_cond:
             if self._warmup_started:
                 return
             self._warmup_started = True
+            if self._catalog_fetching:
+                return
+            self._catalog_fetching = True
         threading.Thread(
             target=self._warmup_worker,
             name='jellyfin.catalog_warmup',
@@ -363,7 +330,7 @@ class JellyfinBackend:
 
     def _warmup_worker(self):
         try:
-            albums = self._get_cached_albums()
+            albums = self._fetch_and_store_albums()
             logger.info(
                 "Jellyfin catalog warmed up (%d album(s))", len(albums))
         except Exception as error:

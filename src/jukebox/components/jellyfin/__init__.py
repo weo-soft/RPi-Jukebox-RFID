@@ -9,6 +9,7 @@ from .jellyfin_api_client import DEFAULT_TIMEOUT, JellyfinApiClient
 from .jellyfin_backend import JellyfinBackend
 from .jellyfin_token_store import JellyfinTokenStore
 from .credentials import load_password
+from .catalog_store import JellyfinCatalogStore
 
 
 logger = logging.getLogger('jb.player.jellyfin')
@@ -82,6 +83,9 @@ def configure_jellyfin(player_ctrl):
     # first use and stores it in the token file.
     configured_device_id = cfg.setndefault(
         'players', 'jellyfin', 'device_id', value='')
+    catalog_cache_file = cfg.setndefault(
+        'players', 'jellyfin', 'catalog_cache_file',
+        value='../../shared/cache/jellyfin/catalog.sqlite')
     cache_ttl = _positive_float(
         cfg.setndefault('players', 'jellyfin', 'catalog_cache_ttl',
                         value=DEFAULT_CATALOG_CACHE_TTL)
@@ -111,7 +115,9 @@ def configure_jellyfin(player_ctrl):
         token_store=token_store,
         device_id=_resolve_device_id(token_store, configured_device_id))
 
-    backend = JellyfinBackend(api, player_ctrl._get_backend('mpd'), cache_ttl)
+    backend = JellyfinBackend(
+        api, player_ctrl._get_backend('mpd'), cache_ttl,
+        catalog_store=JellyfinCatalogStore(catalog_cache_file))
     player_ctrl.register_backend('jellyfin', backend)
     _jellyfin_backend = backend
     backend.start_warmup()
