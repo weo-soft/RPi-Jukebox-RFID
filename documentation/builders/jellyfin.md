@@ -18,6 +18,9 @@ Jellyfin access token never enters the MPD queue or state.
   "Allow access from all devices" permission the server rejects the login, and
   the device id shown in the Jellyfin device list has to be added to the
   allowed devices.
+- The user must be allowed to download media
+  (`EnableContentDownloading`). Without that permission the offline actions are
+  disabled in the Web App and a direct request reports a clear error.
 
 API keys are not supported. Jellyfin 12 passes them through unrestricted, so an
 API key would bypass every library permission.
@@ -57,6 +60,12 @@ players:
     catalog_cache_ttl: 300   # optional: seconds the album catalog is cached (default 300)
     request_timeout: 30      # optional: seconds to wait for server responses (default 30)
     cover_max_size: 300      # optional: maximum cover width/height in pixels (default 300)
+    offline:
+      path: ../../shared/media/jellyfin  # internal offline store
+      target: internal                   # internal or usb:<uuid>
+      download_workers: 2                # 1-4 parallel track downloads
+      auto_sync_cards: false             # automatic download for Jellyfin cards
+      min_free_mb: 200                   # free space that must remain
     stream_proxy:
       bind_address: 127.0.0.1
       port: 5557
@@ -93,6 +102,43 @@ username, password, catalog cache TTL and request timeout. The password is
 never displayed; enter a new value to change it. The stream proxy remains on
 the loopback interface unless configured otherwise; see the stream proxy note
 under [Known limitations](#known-limitations).
+
+### Offline playback
+
+Jellyfin albums and tracks can be stored locally. Offline reports live under
+**Settings → Jellyfin offline**, and album and track rows in the Jellyfin
+library show an offline badge with download and remove actions. The existing
+album multi-selection offers the same actions for several albums.
+
+- Files are stored by default under `shared/media/jellyfin` with the index
+  `index.sqlite`; an optional USB target keeps files and index together under
+  `.phoniebox/jellyfin-offline` on the mounted medium. They are not part of the
+  local MPD library and do not appear as additional albums in the Local tab.
+- Downloads use the Jellyfin download endpoint for the original file. The
+  preflight for all cards and for the complete library shows the item count, the
+  size when known and the free space before anything is downloaded.
+- A requested track is played from the local copy first. Missing tracks are
+  streamed while the server is reachable; when it is unreachable only the
+  downloaded tracks are played and missing ones are reported in the log.
+- An interrupted download survives a daemon restart. `.part` files are resumed
+  with an HTTP range request when the track is unchanged; otherwise the file is
+  loaded again.
+- **Settings → Jellyfin offline** shows storage use, free space, track counters
+  and the current and recent requests, and offers the manual actions. Stale
+  detection marks a local copy as `stale` when the Jellyfin metadata changes;
+  the local copy stays playable until it is downloaded again. An item removed
+  from the server is marked `orphaned` and its file stays until it is deleted.
+- Automatic card sync is off by default. When enabled, new or missing Jellyfin
+  cards are downloaded automatically; stale copies are only replaced by an
+  explicit action. The complete library is only downloaded by an explicit
+  action.
+- Offline content is removed only manually. There is no automatic eviction, and
+  before every track the configured free-space reserve is checked. Deleting a
+  card does not delete its offline content.
+- A USB target is selected explicitly. Before changing it, the Web App asks
+  whether the old content should be migrated, left in place or deleted. A
+  missing mount makes the target unavailable without losing data; after the
+  medium is plugged in again, the same content is available again.
 
 ### After a restart
 
@@ -154,6 +200,16 @@ rfid_card_02:
   refresh runs. If you still see a timeout, check
   `players.jellyfin.request_timeout` (each page request must finish within it)
   and that the Jellyfin server is not busy scanning.
+- **Offline download actions are disabled** — the Jellyfin user is missing the
+  "Allow media downloads" permission (`EnableContentDownloading`), or the
+  configured storage target is unavailable.
+- **An offline album plays only some tracks** — the remaining tracks were not
+  downloaded yet. With a reachable server they are streamed; without it they are
+  skipped and the log names the missing tracks.
+- **The offline store shows an identity warning** — the stored index belongs to
+  another Jellyfin host or user. Files remain on disk, but they are neither
+  played nor reported as complete until the original identity is configured
+  again or the content is deleted.
 
 ## Known limitations
 

@@ -65,6 +65,17 @@ contains no credentials. The Jellyfin backend signs item URLs through
 `components/jellyfin/stream_proxy.py`; the access token stays inside the API
 client and never enters the MPD queue or published state.
 
+The same proxy resolves downloaded content before it contacts the server. When
+the offline store holds a playable copy for the signed item id and the store
+identity matches the configured Jellyfin host and user, the proxy serves the
+local file with range support; otherwise it streams from Jellyfin. A missing or
+unreadable local file is marked as an offline error and falls back to the
+server. The proxy never decides whether a queue entry is skipped: the backend
+builds the queue from the tracks that are either available offline or
+reachable on the server. A fully offline album is queued from stored metadata
+without a server request; a partial album uses the server track list when the
+server answers and falls back to the playable local tracks otherwise.
+
 `update(path=None)` and `update_wait(path=None)` accept an optional path
 relative to the MPD music directory. The path is normalized and must stay
 inside that directory; without a path the complete library is updated. The
@@ -128,6 +139,13 @@ use the structured cover methods when the URL is `null`. The coordinator's
 `flush_coverart_cache(provider=None)` empties one provider or all unpinned
 entries and leaves other providers untouched.
 
+The cache supports `pin(provider, source_key, version, fetcher)` and
+`unpin(provider, source_key)`. Pinned entries are protected from LRU eviction,
+pruning and a provider flush without `force`, so a downloaded Jellyfin album
+keeps its cover while the server is unreachable. The Jellyfin offline manager
+pins the album cover of every downloaded album and releases the pin when the
+offline album is removed.
+
 ## Library Contract
 
 Each catalog backend describes its Web App navigation through
@@ -174,6 +192,13 @@ shared cover cache.
 The coordinator combines available sources and items for the overview while
 isolating failures from optional catalogs. A request for one explicit provider
 returns that provider's error to the caller.
+
+When a backend supports offline content, its library items and track metadata
+carry additive `offline_state`, `offline_bytes` and `can_download` fields. The
+Jellyfin catalog also lists offline albums that are no longer part of the
+persisted server catalog. `offline_state` is one of
+`none`, `partial`, `queued`, `downloading`, `complete`, `stale`, `error` or
+`orphaned`.
 
 ## Compatibility
 

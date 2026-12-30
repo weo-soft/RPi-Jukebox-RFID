@@ -106,6 +106,21 @@ shows the service as unavailable. Mounted media appear as `usb/<UUID>` in the
 library; hidden `.phoniebox` paths are excluded from listing and file
 management.
 
+The **Jellyfin offline** settings section and the offline actions in the
+Jellyfin library use the `player.jellyfin_offline` RPC facade
+(`get_status`, `download_items`, `prepare_cards`, `prepare_library`,
+`confirm_download`, `cancel_download`, `remove_items`, `clear_all`,
+`set_auto_sync_cards`, `verify_offline`, `get_storage_targets`,
+`change_storage_target`) and subscribe to the `jellyfin.offline` event. The
+event carries the complete status with track counters, storage use and the
+current and recent requests; the section updates without a manual reload. That
+status is also returned by the actions, so a preflight can show item count,
+size and free space before the confirmation. Album and track rows show the
+offline state and expose download and remove actions when `can_download` is not
+`false`; the album multi-selection reuses the same commands with a list of
+content URIs. Changing the storage target asks how to handle existing content
+and calls `change_storage_target` with `migrate`, `leave` or `delete`.
+
 The command line clients `run_rpc_tool.py`, `run_publicity_sniffer.py` and
 `pbc` use the same endpoints.
 
