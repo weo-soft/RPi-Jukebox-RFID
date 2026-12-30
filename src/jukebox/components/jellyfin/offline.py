@@ -1876,7 +1876,7 @@ class JellyfinOffline:
             return
         store.update_request_item(request_id, track_id, 'complete')
         self._after_item_finished(request_id)
-        self._publish_status(force=True)
+        self._publish_status()
 
     def _finish_download_error(self, request_id, track_id, message,
                                orphaned=False):
@@ -1894,7 +1894,7 @@ class JellyfinOffline:
                 track_id, 'orphaned' if orphaned else 'error',
                 error=message)
         self._after_item_finished(request_id)
-        self._publish_status(force=True)
+        self._publish_status()
 
     def _after_item_finished(self, request_id):
         store = self._store
@@ -1993,7 +1993,7 @@ class JellyfinOffline:
                 self._verify_track(track_id, by_id.get(track_id))
                 verified += 1
                 store.update_request(request_id, done_items=verified)
-            self._publish_status(force=True)
+            self._publish_status()
         store.update_request(
             request_id, state='complete', done_items=verified,
             finished_at=time.time())
@@ -2183,3 +2183,15 @@ class JellyfinOffline:
     @staticmethod
     def _error(code, message):
         return {'ok': False, 'error': code, 'message': message}
+
+
+# The RPC methods carry the plugs marker explicitly so the facade stays
+# reachable through the player package regardless of import order.
+_RPC_METHODS = (
+    'get_status', 'download_items', 'prepare_cards', 'prepare_library',
+    'confirm_download', 'cancel_download', 'remove_items', 'clear_all',
+    'set_auto_sync_cards', 'verify_offline', 'get_storage_targets',
+    'change_storage_target',
+)
+for _rpc_method in _RPC_METHODS:
+    setattr(getattr(JellyfinOffline, _rpc_method), 'plugs_callable', True)
