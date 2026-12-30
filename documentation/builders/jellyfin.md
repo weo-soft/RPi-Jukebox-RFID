@@ -85,6 +85,17 @@ track metadata and the album cover from the local cover cache, as before the
 restart. Covers that were downloaded once are reused and are not fetched
 again; only a cover that is still missing is downloaded.
 
+### Stream start retries
+
+MPD starts the next Jellyfin stream on its own. If the stream fails to open,
+MPD leaves the title as the current song with playback stopped. The Jellyfin
+backend restarts the same queue entry after 2, 5 and 15 seconds, at most three
+times. A title that stays at the same playback position for 10 seconds while
+MPD reports `play` is stopped and restarted in the same way. A normal end of
+the queue, pause, an explicit stop, a backend switch or an explicit transport
+command does not start a retry. After the last failed retry the title stays
+stopped and the log names the item id and provider without the stream URL.
+
 ### RFID cards
 
 ```yaml

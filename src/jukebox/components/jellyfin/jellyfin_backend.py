@@ -49,6 +49,12 @@ RESTORE_TIMEOUT = 300.0
 #: server that just proved unreachable.
 CATALOG_RETRY_DELAY = 30.0
 
+#: Seconds without progress before a playing Jellyfin stream is restarted.
+STREAM_START_TIMEOUT = 10.0
+
+#: Backoff before each retry of the same failed or hanging queue entry.
+STREAM_RETRY_DELAYS = (2.0, 5.0, 15.0)
+
 logger = logging.getLogger('jb.player.jellyfin')
 
 
@@ -81,6 +87,14 @@ class JellyfinBackend:
         self._cover_cache = cover_cache
         self._cover_max_size = int(cover_max_size or 300)
         self._stream_proxy = stream_proxy
+        self._watchdog_clock = time.monotonic
+        self._watchdog_key = None
+        self._watchdog_attempts = 0
+        self._watchdog_next_retry_at = None
+        self._watchdog_play_elapsed = None
+        self._watchdog_play_since = None
+        self._watchdog_locked = False
+        self._watchdog_warned = False
         self._active = False
         # stream URL -> {uri, title, artist, album, duration, track, item_id}
         self._stream_to_track = {}
@@ -440,6 +454,7 @@ class JellyfinBackend:
     # ------------------------------------------------------------------
 
     def play_album(self, albumartist, album, content_uri=None, provider=None):
+        self._reset_watchdog()
         album_id = (self._content_uri_to_album_id(content_uri)
                     or self._find_album_id(albumartist, album))
         if album_id is None:
@@ -458,6 +473,7 @@ class JellyfinBackend:
         self._play_streams(list(stream_to_track), stream_to_track)
 
     def play_single(self, song_url, provider=None):
+        self._reset_watchdog()
         track_id = component_id_from_uri(song_url)
         if track_id is None:
             logger.warning("Invalid Jellyfin track URI: '%s'", song_url)
@@ -479,6 +495,7 @@ class JellyfinBackend:
 
     def play_folder(self, folder, recursive=False):
         """Play an album or single-track URI supplied by a card swipe."""
+        self._reset_watchdog()
         track_id = component_id_from_uri(folder, prefix=TRACK_URI_PREFIX)
         if track_id is not None:
             return self.play_single(folder)
@@ -786,6 +803,135 @@ class JellyfinBackend:
         return result.url if result.state == 'ready' else None
 
     # ------------------------------------------------------------------
+    # Playback start watchdog
+    # ------------------------------------------------------------------
+
+    def _reset_watchdog_entry(self):
+        self._watchdog_key = None
+        self._watchdog_attempts = 0
+        self._watchdog_next_retry_at = None
+        self._watchdog_play_elapsed = None
+        self._watchdog_play_since = None
+        self._watchdog_warned = False
+
+    def _reset_watchdog(self):
+        self._reset_watchdog_entry()
+        self._watchdog_locked = False
+
+    def _lock_watchdog(self):
+        self._watchdog_locked = True
+
+    def _reset_watchdog_progress(self):
+        self._watchdog_play_elapsed = None
+        self._watchdog_play_since = None
+
+    @staticmethod
+    def _status_elapsed(status):
+        try:
+            return float(status.get('elapsed'))
+        except (TypeError, ValueError):
+            return None
+
+    def _watchdog_tick(self, status):
+        if not self._active or self._mpd is None:
+            return
+        file_url = status.get('file')
+        item_id = (
+            self._stream_item_id(file_url)
+            if isinstance(file_url, str) else None)
+        if item_id is None:
+            if self._watchdog_key is not None:
+                self._reset_watchdog_entry()
+            return
+        key = (
+            item_id,
+            status.get('song'),
+            status.get('songid'),
+            status.get('playlist'),
+            status.get('playlistlength'),
+        )
+        if key != self._watchdog_key:
+            self._reset_watchdog_entry()
+            self._watchdog_key = key
+        if self._watchdog_locked:
+            return
+        state = status.get('state')
+        if state == 'pause':
+            self._reset_watchdog_progress()
+            return
+        if state == 'stop':
+            self._watchdog_failed_start(item_id, status)
+        elif state == 'play':
+            self._watchdog_progress(item_id, status)
+
+    def _watchdog_failed_start(self, item_id, status):
+        self._reset_watchdog_progress()
+        if self._watchdog_attempts >= len(STREAM_RETRY_DELAYS):
+            self._warn_watchdog_exhausted(item_id)
+            return
+        now = self._watchdog_clock()
+        if self._watchdog_next_retry_at is None:
+            self._watchdog_next_retry_at = (
+                now + STREAM_RETRY_DELAYS[self._watchdog_attempts])
+            return
+        if now < self._watchdog_next_retry_at:
+            return
+        position = status.get('song')
+        if position is None:
+            return
+        try:
+            position = int(position)
+        except (TypeError, ValueError):
+            return
+        try:
+            self._mpd.play(position)
+        except Exception as error:
+            logger.warning(
+                "Could not restart the Jellyfin stream for item '%s' "
+                "(provider 'jellyfin'): %s", item_id, error)
+        self._watchdog_attempts += 1
+        self._watchdog_next_retry_at = None
+
+    def _watchdog_progress(self, item_id, status):
+        elapsed = self._status_elapsed(status)
+        if elapsed is None:
+            self._reset_watchdog_progress()
+            return
+        now = self._watchdog_clock()
+        if (self._watchdog_play_elapsed is None
+                or elapsed != self._watchdog_play_elapsed):
+            self._watchdog_play_elapsed = elapsed
+            self._watchdog_play_since = now
+            return
+        if now - self._watchdog_play_since < STREAM_START_TIMEOUT:
+            return
+        self._watchdog_handle_hang(item_id)
+
+    def _watchdog_handle_hang(self, item_id):
+        self._reset_watchdog_progress()
+        try:
+            self._mpd.stop()
+        except Exception as error:
+            logger.warning(
+                "Could not stop the hanging Jellyfin stream for item '%s' "
+                "(provider 'jellyfin'): %s", item_id, error)
+        if self._watchdog_attempts >= len(STREAM_RETRY_DELAYS):
+            self._warn_watchdog_exhausted(item_id)
+            return
+        self._watchdog_next_retry_at = (
+            self._watchdog_clock()
+            + STREAM_RETRY_DELAYS[self._watchdog_attempts])
+
+    def _warn_watchdog_exhausted(self, item_id):
+        if self._watchdog_warned:
+            return
+        self._watchdog_warned = True
+        logger.warning(
+            "Jellyfin playback for item '%s' (provider 'jellyfin') failed "
+            "after %d retry attempts; leaving the queue entry stopped",
+            item_id, self._watchdog_attempts)
+
+    # ------------------------------------------------------------------
     # Status
     # ------------------------------------------------------------------
 
@@ -793,12 +939,15 @@ class JellyfinBackend:
         self._active = active
         if active:
             self._publish_status()
+        else:
+            self._lock_watchdog()
 
     def _publish_status(self):
         try:
             if not self._active or self._mpd is None:
                 return
             mpd_status = dict(self._mpd.mpd_status)
+            self._watchdog_tick(mpd_status)
             publishing.get_publisher().send(
                 'playerstatus', self._normalize_status(mpd_status))
         except Exception as error:
@@ -879,9 +1028,11 @@ class JellyfinBackend:
     # ------------------------------------------------------------------
 
     def stop(self):
+        self._lock_watchdog()
         return self._mpd.stop()
 
     def play(self, pos=None):
+        self._reset_watchdog()
         if pos is None:
             return self._mpd.play()
         return self._mpd.play(pos)
@@ -890,9 +1041,11 @@ class JellyfinBackend:
         return self._mpd.pause(state)
 
     def prev(self):
+        self._lock_watchdog()
         return self._mpd.prev()
 
     def next(self):
+        self._lock_watchdog()
         return self._mpd.next()
 
     def seek(self, new_time):
@@ -903,19 +1056,23 @@ class JellyfinBackend:
 
     def replay(self):
         """Restart the current Jellyfin track from the beginning."""
+        self._reset_watchdog()
         self._mpd.seek(0)
         return self._mpd.play()
 
     def toggle(self):
+        self._reset_watchdog()
         return self._mpd.toggle()
 
     def replay_if_stopped(self):
         """Restart the current Jellyfin playlist if MPD is stopped."""
+        self._reset_watchdog()
         if self._mpd.mpd_status.get('state') == 'stop':
             return self._mpd.rewind()
 
     def resume(self):
         """Resume the current Jellyfin playlist from the saved position."""
+        self._reset_watchdog()
         songpos = self._mpd.mpd_status.get('song', 0)
         elapsed = self._mpd.mpd_status.get('elapsed', '0')
         with self._mpd.mpd_lock:

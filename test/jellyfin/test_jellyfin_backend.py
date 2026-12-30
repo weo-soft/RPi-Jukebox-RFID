@@ -50,6 +50,17 @@ class FakeTimer:
         self.closed = True
 
 
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
 class FakeStreamProxy:
     def __init__(self, api=None, *, bind_address='127.0.0.1', port=5557,
                  public_url='http://127.0.0.1:5557', **_kwargs):
@@ -127,6 +138,16 @@ def make_mpd():
         clear_playlist=Mock(),
         add_to_playlist=Mock(),
     )
+
+
+def make_watchdog_backend():
+    api = make_api()
+    mpd = make_mpd()
+    backend = make_backend(api, mpd)
+    clock = FakeClock()
+    backend._watchdog_clock = clock
+    backend._active = True
+    return backend, mpd, clock
 
 
 def make_backend(api=None, mpd=None, cache_ttl=300.0, catalog_store=None,
@@ -1780,6 +1801,244 @@ def test_component_id_from_uri_without_prefix():
     assert component_id_from_uri(f'{TRACK_URI_PREFIX}track-1') == 'track-1'
     assert component_id_from_uri('service:other:value') is None
     assert component_id_from_uri(None) is None
+
+
+# ---------------------------------------------------------------------------
+# Playback start watchdog
+# ---------------------------------------------------------------------------
+
+
+def watchdog_status(item_id='track-1', **overrides):
+    status = {
+        'state': 'play',
+        'file': STREAM_URL.format(item_id=item_id),
+        'elapsed': '0',
+        'song': '0',
+        'songid': '1',
+        'playlist': '1',
+        'playlistlength': '1',
+    }
+    status.update(overrides)
+    return status
+
+
+def test_watchdog_retries_a_failed_start_with_backoff_and_warns_once(caplog):
+    backend, mpd, clock = make_watchdog_backend()
+    status = watchdog_status(state='stop', song='1', songid='7')
+
+    with caplog.at_level(logging.WARNING):
+        backend._watchdog_tick(status)
+        clock.advance(1.9)
+        backend._watchdog_tick(status)
+        mpd.play.assert_not_called()
+        clock.advance(0.1)
+        backend._watchdog_tick(status)
+        assert mpd.play.call_args == call(1)
+        backend._watchdog_tick(status)
+        clock.advance(4.9)
+        backend._watchdog_tick(status)
+        assert mpd.play.call_count == 1
+        clock.advance(0.1)
+        backend._watchdog_tick(status)
+        assert mpd.play.call_count == 2
+        backend._watchdog_tick(status)
+        clock.advance(14.9)
+        backend._watchdog_tick(status)
+        assert mpd.play.call_count == 2
+        clock.advance(0.1)
+        backend._watchdog_tick(status)
+        assert mpd.play.call_count == 3
+        backend._watchdog_tick(status)
+        backend._watchdog_tick(status)
+
+    assert mpd.play.call_args_list == [call(1), call(1), call(1)]
+    warnings = [
+        record.getMessage() for record in caplog.records
+        if 'retry attempts' in record.getMessage()
+    ]
+    assert len(warnings) == 1
+    assert 'track-1' in warnings[0]
+    assert 'jellyfin' in warnings[0]
+    assert 'ApiKey' not in warnings[0]
+    assert STREAM_URL.format(item_id='track-1') not in warnings[0]
+
+
+def test_watchdog_hanging_start_is_stopped_and_retried():
+    backend, mpd, clock = make_watchdog_backend()
+    status = watchdog_status()
+
+    backend._watchdog_tick(status)
+    clock.advance(9.9)
+    backend._watchdog_tick(status)
+    mpd.stop.assert_not_called()
+    clock.advance(0.1)
+    backend._watchdog_tick(status)
+    mpd.stop.assert_called_once_with()
+    mpd.play.assert_not_called()
+
+    stopped = watchdog_status(state='stop')
+    backend._watchdog_tick(stopped)
+    mpd.play.assert_not_called()
+    clock.advance(2.0)
+    backend._watchdog_tick(stopped)
+    mpd.play.assert_called_once_with(0)
+
+
+def test_watchdog_ignores_normal_completion_and_single_end():
+    backend, mpd, clock = make_watchdog_backend()
+    for completion in (
+        {'state': 'stop'},
+        {'state': 'stop', 'file': '', 'single': '1'},
+    ):
+        backend._watchdog_tick(watchdog_status())
+        clock.advance(1.0)
+        backend._watchdog_tick(completion)
+        clock.advance(100.0)
+        backend._watchdog_tick(completion)
+
+    mpd.play.assert_not_called()
+    mpd.stop.assert_not_called()
+
+
+def test_watchdog_does_not_retry_a_paused_stream():
+    backend, mpd, clock = make_watchdog_backend()
+    status = watchdog_status()
+
+    backend._watchdog_tick(status)
+    clock.advance(10.0)
+    backend._watchdog_tick(watchdog_status(state='pause'))
+    mpd.stop.assert_not_called()
+    mpd.play.assert_not_called()
+
+    # Resuming starts a fresh progress window.
+    backend._watchdog_tick(status)
+    clock.advance(9.9)
+    backend._watchdog_tick(status)
+    mpd.stop.assert_not_called()
+    clock.advance(0.1)
+    backend._watchdog_tick(status)
+    mpd.stop.assert_called_once_with()
+
+
+def test_explicit_stop_suppresses_retry_until_the_next_playback():
+    backend, mpd, clock = make_watchdog_backend()
+    backend.stop()
+    mpd.stop.assert_called_once_with()
+    status = watchdog_status(state='stop')
+    clock.advance(100.0)
+    backend._watchdog_tick(status)
+    mpd.play.assert_not_called()
+
+    backend.play()
+    mpd.play.reset_mock()
+    backend._watchdog_tick(status)
+    clock.advance(2.0)
+    backend._watchdog_tick(status)
+    mpd.play.assert_called_once_with(0)
+
+
+@pytest.mark.parametrize('method', ['next', 'prev'])
+def test_explicit_transport_suppresses_retry(method):
+    backend, mpd, clock = make_watchdog_backend()
+
+    getattr(backend, method)()
+
+    backend._watchdog_tick(watchdog_status(state='stop'))
+    clock.advance(100.0)
+    backend._watchdog_tick(watchdog_status(state='stop'))
+    mpd.play.assert_not_called()
+
+
+def test_backend_switch_suppresses_retry_until_the_next_playback():
+    backend, mpd, clock = make_watchdog_backend()
+    backend.set_active(False)
+    backend._active = True
+
+    backend._watchdog_tick(watchdog_status(state='stop'))
+    clock.advance(100.0)
+    backend._watchdog_tick(watchdog_status(state='stop'))
+    mpd.play.assert_not_called()
+
+
+def test_watchdog_entry_change_resets_attempts():
+    backend, mpd, clock = make_watchdog_backend()
+    first = watchdog_status(item_id='track-1', state='stop')
+    backend._watchdog_tick(first)
+    clock.advance(2.0)
+    backend._watchdog_tick(first)
+    assert mpd.play.call_count == 1
+    backend._watchdog_tick(first)
+    mpd.play.reset_mock()
+
+    second = watchdog_status(
+        item_id='track-2', state='stop', song='1', songid='2')
+    clock.advance(0.1)
+    backend._watchdog_tick(second)
+    clock.advance(1.9)
+    backend._watchdog_tick(second)
+    mpd.play.assert_not_called()
+    clock.advance(0.1)
+    backend._watchdog_tick(second)
+    mpd.play.assert_called_once_with(1)
+
+
+def test_watchdog_queue_rebuild_resets_attempts():
+    backend, mpd, clock = make_watchdog_backend()
+    status = watchdog_status(state='stop')
+    backend._watchdog_tick(status)
+    clock.advance(2.0)
+    backend._watchdog_tick(status)
+    assert mpd.play.call_count == 1
+    backend._watchdog_tick(status)
+    mpd.play.reset_mock()
+
+    rebuilt = watchdog_status(state='stop', playlist='2')
+    backend._watchdog_tick(rebuilt)
+    clock.advance(1.9)
+    backend._watchdog_tick(rebuilt)
+    mpd.play.assert_not_called()
+    clock.advance(0.1)
+    backend._watchdog_tick(rebuilt)
+    mpd.play.assert_called_once_with(0)
+
+
+def test_publish_status_runs_the_watchdog(monkeypatch):
+    publisher = Mock()
+    monkeypatch.setattr(
+        publishing, 'get_publisher', Mock(return_value=publisher))
+    backend, mpd, clock = make_watchdog_backend()
+    mpd.mpd_status = watchdog_status(state='stop')
+    clock.advance(2.0)
+    backend._publish_status()
+    mpd.play.assert_not_called()
+    clock.advance(2.0)
+    backend._publish_status()
+    mpd.play.assert_called_once_with(0)
+
+
+def test_new_playback_resets_watchdog_attempts():
+    backend, mpd, clock = make_watchdog_backend()
+    backend._watchdog_attempts = 3
+    status = watchdog_status(state='stop')
+    backend._watchdog_tick(status)
+    mpd.play.assert_not_called()
+
+    backend.play()
+    mpd.play.reset_mock()
+    backend._watchdog_tick(status)
+    clock.advance(2.0)
+    backend._watchdog_tick(status)
+    mpd.play.assert_called_once_with(0)
+
+
+def test_watchdog_is_inactive_when_backend_is_not_active():
+    backend, mpd, clock = make_watchdog_backend()
+    backend._active = False
+
+    backend._watchdog_tick(watchdog_status(state='stop'))
+    clock.advance(100.0)
+    backend._watchdog_tick(watchdog_status(state='stop'))
+    mpd.play.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

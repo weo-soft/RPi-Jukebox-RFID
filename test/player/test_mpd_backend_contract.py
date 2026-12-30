@@ -141,3 +141,29 @@ def test_inactive_backend_does_not_publish_status(monkeypatch):
         'playerstatus',
         {'state': 'stop', 'provider': 'mpd'},
     )
+
+
+def test_status_poll_drops_stale_current_song_fields():
+    backend = mpd_backend()
+    backend.mpd_status = {}
+    backend.mpd_client = SimpleNamespace(status=None, currentsong=None)
+    backend.mpd_retry_with_mutex = Mock(side_effect=[
+        {'state': 'play', 'elapsed': '1', 'song': '0'},
+        {'file': 'album/track.mp3', 'title': 'Track One'},
+        {'state': 'stop'},
+        {},
+    ])
+    backend.current_folder_status = {}
+    backend.music_player_status = {'player_status': {}}
+    backend._active = False
+
+    backend._mpd_status_poll()
+
+    assert backend.mpd_status['file'] == 'album/track.mp3'
+    assert backend.mpd_status['title'] == 'Track One'
+
+    backend._mpd_status_poll()
+
+    assert 'file' not in backend.mpd_status
+    assert 'title' not in backend.mpd_status
+    assert backend.mpd_status['state'] == 'stop'

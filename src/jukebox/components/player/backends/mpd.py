@@ -363,6 +363,7 @@ class PlayerMPD:
 
         self.old_song = None
         self.mpd_status = {}
+        self._mpd_status_keys = set()
         self.mpd_status_poll_interval = 0.25
         self.mpd_lock = MpdLock(self.mpd_client, self.mpd_host, 6600)
         self.status_is_closing = False
@@ -427,8 +428,17 @@ class PlayerMPD:
         this method polls the status from mpd and stores the important inforamtion in the music_player_status,
         it will repeat itself in the intervall specified by self.mpd_status_poll_interval
         """
-        self.mpd_status.update(self.mpd_retry_with_mutex(self.mpd_client.status))
-        self.mpd_status.update(self.mpd_retry_with_mutex(self.mpd_client.currentsong))
+        status = self.mpd_retry_with_mutex(self.mpd_client.status)
+        currentsong = self.mpd_retry_with_mutex(self.mpd_client.currentsong)
+        if status is not None or currentsong is not None:
+            provider = self.mpd_status.get('provider')
+            for key in getattr(self, '_mpd_status_keys', set()):
+                self.mpd_status.pop(key, None)
+            self.mpd_status.update(status or {})
+            self.mpd_status.update(currentsong or {})
+            self._mpd_status_keys = set(self.mpd_status)
+            if provider is not None:
+                self.mpd_status['provider'] = provider
 
         if self.mpd_status.get('elapsed') is not None:
             self.current_folder_status["ELAPSED"] = self.mpd_status['elapsed']
