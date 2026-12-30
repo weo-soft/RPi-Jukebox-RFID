@@ -97,6 +97,13 @@ def http_request(proxy, method, url, headers=None):
         connection.close()
 
 
+def wait_for_closed_sessions(api, count, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while api.closed_sessions < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert api.closed_sessions == count
+
+
 def test_signed_url_round_trip_and_stable_key(tmp_path):
     store = SecretStore('jellyfin', tmp_path / 'secrets')
     proxy = JellyfinStreamProxy(
@@ -160,7 +167,7 @@ def test_get_and_head_forward_status_and_headers(running_proxy):
     assert body == b''
     assert headers['content-length'] == '10'
     assert api.calls == [('track-1', None), ('track-1', None)]
-    assert api.closed_sessions == 2
+    wait_for_closed_sessions(api, 2)
 
 
 def test_range_request_passes_through(running_proxy):
