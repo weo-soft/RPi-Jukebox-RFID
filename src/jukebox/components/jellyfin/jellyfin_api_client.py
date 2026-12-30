@@ -17,6 +17,7 @@ from urllib.parse import urlunsplit
 import requests
 
 import jukebox
+from jukebox.covercache import CoverImage, CoverNotFound
 
 
 logger = logging.getLogger('jb.player.jellyfin')
@@ -542,7 +543,7 @@ class JellyfinApiClient:
             f'?static=true&ApiKey={self._access_token}'
         )
 
-    def get_coverart_bytes(self, item_id: str, max_size: int = 300) -> bytes:
+    def get_coverart(self, item_id: str, max_size: int = 300) -> CoverImage:
         """Download the primary cover image of an item."""
         self._ensure_auth()
         url = (
@@ -553,8 +554,15 @@ class JellyfinApiClient:
         response = self._session.get(url, timeout=self.timeout)
         if response.status_code == 401 and self._refresh_auth(rejected_token):
             response = self._session.get(url, timeout=self.timeout)
+        if response.status_code == 404:
+            raise CoverNotFound(f'Item {item_id} has no cover art')
         response.raise_for_status()
-        return response.content
+        headers = getattr(response, 'headers', None) or {}
+        return CoverImage(response.content, headers.get('Content-Type', ''))
+
+    def get_coverart_bytes(self, item_id: str, max_size: int = 300) -> bytes:
+        """Download the primary cover image of an item."""
+        return self.get_coverart(item_id, max_size).data
 
     def close(self) -> None:
         """Close the underlying HTTP session."""

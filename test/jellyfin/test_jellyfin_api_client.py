@@ -13,6 +13,7 @@ from components.jellyfin.jellyfin_api_client import (
     probe_jellyfin_host,
 )
 from components.jellyfin.jellyfin_token_store import JellyfinTokenStore
+from jukebox.covercache import CoverImage, CoverNotFound
 
 HOST = 'http://jellyfin.local:8096'
 USERNAME = 'test-user'
@@ -22,10 +23,11 @@ USER_ID = 'user-id'
 
 
 class FakeResponse:
-    def __init__(self, payload=None, status=200, content=None):
+    def __init__(self, payload=None, status=200, content=None, headers=None):
         self.payload = payload
         self.status_code = status
         self.ok = 200 <= status < 300
+        self.headers = headers or {}
         if content is None:
             content = b'' if payload is None else json.dumps(payload).encode()
         self.content = content
@@ -626,6 +628,28 @@ def test_get_coverart_bytes(make_client):
     assert client.get_coverart_bytes('track-1', max_size=300) == b'image-bytes'
     _, url, params, _ = session.calls[0]
     assert url == f'{HOST}/Items/track-1/Images/Primary?maxHeight=300&maxWidth=300'
+
+
+def test_get_coverart_returns_image_and_content_type(make_client):
+    session = FakeSession([FakeResponse(
+        content=b'image-bytes',
+        headers={'Content-Type': 'image/jpeg'},
+    )])
+    client = make_client(session)
+
+    image = client.get_coverart('track-1', max_size=128)
+
+    assert image == CoverImage(b'image-bytes', 'image/jpeg')
+    assert session.calls[0][1] == (
+        f'{HOST}/Items/track-1/Images/Primary?maxHeight=128&maxWidth=128')
+
+
+def test_get_coverart_missing_image_raises_not_found(make_client):
+    session = FakeSession([FakeResponse(status=404)])
+    client = make_client(session)
+
+    with pytest.raises(CoverNotFound):
+        client.get_coverart('track-1')
 
 
 def test_close_closes_session(make_client):

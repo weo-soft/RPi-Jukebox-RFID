@@ -18,6 +18,9 @@ _jellyfin_backend = None
 #: Default seconds the Jellyfin album catalog is cached before a refresh.
 DEFAULT_CATALOG_CACHE_TTL = 300
 
+#: Default maximum width/height in pixels for downloaded cover art.
+DEFAULT_COVER_MAX_SIZE = 300
+
 
 def _resolve_device_id(token_store, configured):
     """Return the device id for this installation.
@@ -51,6 +54,23 @@ def _positive_float(value, default):
     except (TypeError, ValueError):
         logger.warning(
             "Invalid players.jellyfin numeric value %r; using default %s",
+            value, default)
+        return default
+    if parsed <= 0:
+        logger.warning(
+            "Non-positive players.jellyfin value %r; using default %s",
+            value, default)
+        return default
+    return parsed
+
+
+def _positive_int(value, default):
+    """Parse ``value`` as a positive integer, falling back to ``default``."""
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        logger.warning(
+            "Invalid players.jellyfin integer value %r; using default %s",
             value, default)
         return default
     if parsed <= 0:
@@ -95,6 +115,11 @@ def configure_jellyfin(player_ctrl):
         cfg.setndefault('players', 'jellyfin', 'request_timeout',
                         value=DEFAULT_TIMEOUT) or DEFAULT_TIMEOUT,
         DEFAULT_TIMEOUT)
+    cover_max_size = _positive_int(
+        cfg.setndefault('players', 'jellyfin', 'cover_max_size',
+                        value=DEFAULT_COVER_MAX_SIZE)
+        or DEFAULT_COVER_MAX_SIZE,
+        DEFAULT_COVER_MAX_SIZE)
 
     if not enabled:
         return None
@@ -117,7 +142,9 @@ def configure_jellyfin(player_ctrl):
 
     backend = JellyfinBackend(
         api, player_ctrl._get_backend('mpd'), cache_ttl,
-        catalog_store=JellyfinCatalogStore(catalog_cache_file))
+        catalog_store=JellyfinCatalogStore(catalog_cache_file),
+        cover_cache=getattr(player_ctrl, 'cover_cache', None),
+        cover_max_size=cover_max_size)
     player_ctrl.register_backend('jellyfin', backend)
     _jellyfin_backend = backend
     backend.start_warmup()

@@ -150,6 +150,8 @@ players:
     # Seconds to wait for a response from the Jellyfin server before a
     # request is considered failed.
     request_timeout: 30
+    # Maximum width and height in pixels when downloading cover art.
+    cover_max_size: 300
 api:
   # HTTP RPC (/api/v1/rpc) and WebSocket events (/api/v1/events) for the Web App and other clients
   bind_address: 127.0.0.1

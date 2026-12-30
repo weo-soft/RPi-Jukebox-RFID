@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import sqlite3
 import threading
@@ -5,6 +6,8 @@ import time
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
+
+import pytest
 
 import jukebox.cfghandler as cfghandler
 import jukebox.publishing as publishing
@@ -22,6 +25,7 @@ from components.jellyfin.jellyfin_backend import (
     JellyfinBackend,
     component_id_from_uri,
 )
+from jukebox.covercache import CoverCache, CoverImage, CoverNotFound
 
 STREAM_URL = (
     'http://jellyfin.local:8096/Audio/{item_id}/stream'
@@ -29,6 +33,8 @@ STREAM_URL = (
 )
 JELLYFIN_HOST = 'http://jellyfin.local:8096'
 JELLYFIN_USER_ID = 'user-id'
+COVER_IMAGE = b'\xff\xd8\xffjpg-bytes'
+COVER_IMAGE_B = b'\xff\xd8\xffother-cover'
 
 
 class FakeTimer:
@@ -49,7 +55,7 @@ def make_api():
     api.get_album_children.return_value = []
     api.get_item.return_value = None
     api.get_stream_url.side_effect = lambda item_id: STREAM_URL.format(item_id=item_id)
-    api.get_coverart_bytes.return_value = b'jpg-bytes'
+    api.get_coverart.return_value = CoverImage(COVER_IMAGE, 'image/jpeg')
     return api
 
 
@@ -85,15 +91,26 @@ def make_mpd():
     )
 
 
-def make_backend(api=None, mpd=None, cache_ttl=300.0, catalog_store=None):
+def make_backend(api=None, mpd=None, cache_ttl=300.0, catalog_store=None,
+                 cover_cache=None, cover_max_size=300):
     with patch('jukebox.multitimer.GenericEndlessTimerClass', FakeTimer):
         backend = JellyfinBackend(
             api if api is not None else make_api(),
             mpd if mpd is not None else make_mpd(),
             cache_ttl,
             catalog_store=catalog_store,
+            cover_cache=cover_cache,
+            cover_max_size=cover_max_size,
         )
     return backend
+
+
+@pytest.fixture
+def cover_cache(tmp_path):
+    cache = CoverCache(
+        tmp_path / 'covers', max_size_mb=4, negative_ttl_seconds=0.05)
+    yield cache
+    cache.close()
 
 
 def reset_cfg(data=None):
@@ -116,6 +133,39 @@ def prime_catalog(backend, albums):
     """Install a fresh in-memory catalog for tests that do not test fetching."""
     backend._catalog_cache = list(albums)
     backend._catalog_cache_ts = time.monotonic()
+    backend._album_image_tags = backend._catalog_image_tags(albums)
+
+
+def cached_cover_url(data=COVER_IMAGE, extension='jpg'):
+    return f'/cover-cache/{hashlib.sha256(data).hexdigest()}.{extension}'
+
+
+def wait_for_cover(cache, provider, source_key, version, state='ready'):
+    deadline = time.monotonic() + 3.0
+    result = cache.peek(provider, source_key, version)
+    while result.state != state and time.monotonic() < deadline:
+        time.sleep(0.01)
+        result = cache.peek(provider, source_key, version)
+    assert result.state == state
+    return result
+
+
+def wait_for_cover_result(call, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    result = call()
+    while result['state'] == 'pending' and time.monotonic() < deadline:
+        time.sleep(0.01)
+        result = call()
+    assert result['state'] != 'pending'
+    return result
+
+
+def seed_album_cover(cache, album_id, image_tag='', data=COVER_IMAGE):
+    cache.resolve(
+        'jellyfin', f'jellyfin:album:{album_id}', image_tag,
+        lambda: CoverImage(data, 'image/jpeg'))
+    return wait_for_cover(
+        cache, 'jellyfin', f'jellyfin:album:{album_id}', image_tag)
 
 
 def wait_for_catalog(backend, timeout=2.0):
@@ -172,14 +222,13 @@ def test_library_source_describes_albums_view():
     }
 
 
-def test_list_library_items_maps_albums(tmp_path):
+def test_list_library_items_maps_albums():
     api = make_api()
     api.get_albums.return_value = [
         album_item(),
         album_item(Id='album-2', Name='Album Two', AlbumArtist='Artist Two'),
     ]
     backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
     prime_catalog(backend, api.get_albums.return_value)
 
     assert backend.list_library_items(['album']) == [
@@ -202,32 +251,30 @@ def test_list_library_items_maps_albums(tmp_path):
     ]
 
 
-def test_list_library_items_includes_cached_cover_url(tmp_path):
+def test_list_library_items_includes_cached_cover_url(cover_cache):
     api = make_api()
     api.get_albums.return_value = [
-        album_item(),
-        album_item(Id='album-2', Name='Album Two', AlbumArtist='Artist Two'),
+        album_item(ImageTags={'Primary': 'tag-1'}),
+        album_item(Id='album-2', Name='Album Two', AlbumArtist='Artist Two',
+                   ImageTags={'Primary': 'tag-2'}),
     ]
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
-    (tmp_path / 'jellyfin-album-1.jpg').write_bytes(b'cached-cover')
+    backend = make_backend(api, cover_cache=cover_cache)
     prime_catalog(backend, api.get_albums.return_value)
+    seed_album_cover(cover_cache, 'album-1', image_tag='tag-1')
 
     items = backend.list_library_items(['album'])
 
-    # The album whose cover is already on disk ships the URL with the
+    # The album whose cover is already cached ships the URL with the
     # catalog entry; the uncached album stays None (resolved lazily).
-    assert items[0]['cover_url'] == '/cover-cache/jellyfin-album-1.jpg'
+    assert items[0]['cover_url'] == cached_cover_url()
     assert items[1]['cover_url'] is None
-    api.get_coverart_bytes.assert_not_called()
-    assert backend._cover_write_queue.empty()
+    api.get_coverart.assert_not_called()
 
 
-def test_list_library_items_does_not_enqueue_missing_covers(tmp_path):
+def test_list_library_items_does_not_enqueue_missing_covers(cover_cache):
     api = make_api()
     api.get_albums.return_value = [album_item()]
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
+    backend = make_backend(api, cover_cache=cover_cache)
     prime_catalog(backend, api.get_albums.return_value)
 
     items = backend.list_library_items(['album'])
@@ -235,8 +282,8 @@ def test_list_library_items_does_not_enqueue_missing_covers(tmp_path):
     # Listing the catalog must not trigger a bulk cover download; the
     # WebApp requests each missing cover on demand via get_album_coverart.
     assert items[0]['cover_url'] is None
-    api.get_coverart_bytes.assert_not_called()
-    assert backend._cover_write_queue.empty()
+    api.get_coverart.assert_not_called()
+    assert cover_cache.stats()['entries'] == 0
 
 
 def test_list_library_items_honors_content_types_filter():
@@ -699,6 +746,7 @@ def test_play_single_sets_stream_to_track_map():
             'track': 1,
             'item_id': 'track-1',
             'album_id': 'album-1',
+            'image_tag': '',
         }
     }
 
@@ -813,135 +861,295 @@ def test_play_streams_mpd_failure_leaves_mapping_untouched():
 # ---------------------------------------------------------------------------
 
 
-def test_get_album_coverart_uses_content_uri(tmp_path):
+def test_get_album_cover_returns_pending_without_network_in_rpc(cover_cache):
     api = make_api()
-    api.get_albums.return_value = [album_item()]
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
+    album = album_item(ImageTags={'Primary': 'tag-1'})
+    backend = make_backend(api, cover_cache=cover_cache)
+    prime_catalog(backend, [album])
+    threads = []
 
-    result = backend.get_album_coverart(
+    def fetch(item_id, max_size=300):
+        threads.append(threading.current_thread().name)
+        return CoverImage(COVER_IMAGE, 'image/jpeg')
+
+    api.get_coverart.side_effect = fetch
+
+    result = backend.get_album_cover(
         None, None, content_uri=f'{ALBUM_URI_PREFIX}album-1')
 
-    assert result is None  # first call enqueues the download
+    assert result['state'] == 'pending'
+    assert result['url'] is None
+    ready = wait_for_cover(
+        cover_cache, 'jellyfin', 'jellyfin:album:album-1', 'tag-1')
+    assert ready.url == cached_cover_url()
+    assert api.get_coverart.call_args == call('album-1', max_size=300)
+    assert threads
+    assert all(name.startswith('covercache-') for name in threads)
 
 
-def test_get_single_coverart(tmp_path):
+def test_get_album_cover_finds_the_album_by_name(cover_cache):
     api = make_api()
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
+    backend = make_backend(api, cover_cache=cover_cache)
+    prime_catalog(backend, [album_item(ImageTags={'Primary': 'tag-1'})])
 
-    assert backend.get_single_coverart(f'{TRACK_URI_PREFIX}track-1') is None
-    backend._cover_write_queue.join()
+    result = wait_for_cover_result(
+        lambda: backend.get_album_cover('Artist One', 'Album One'))
 
-    assert backend.get_single_coverart(
-        f'{TRACK_URI_PREFIX}track-1') == 'jellyfin-track-1.jpg'
-    api.get_coverart_bytes.assert_called_once_with('track-1')
+    assert result['url'] == cached_cover_url()
+    api.get_coverart.assert_called_once_with('album-1', max_size=300)
 
 
-def test_get_single_coverart_uses_album_cover_for_known_track(tmp_path):
+def test_get_album_cover_uses_the_configured_cover_max_size(cover_cache):
     api = make_api()
-    api.get_item.return_value = track_item()
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
-    backend.play_single(f'{TRACK_URI_PREFIX}track-1')
+    backend = make_backend(
+        api, cover_cache=cover_cache, cover_max_size=128)
+    prime_catalog(backend, [album_item(ImageTags={'Primary': 'tag-1'})])
 
-    assert backend.get_single_coverart(f'{TRACK_URI_PREFIX}track-1') is None
-    backend._cover_write_queue.join()
+    result = wait_for_cover_result(
+        lambda: backend.get_album_cover(
+            None, None, content_uri=f'{ALBUM_URI_PREFIX}album-1'))
 
-    # A track seen this session resolves to the album cover: one cache file
-    # per album instead of one per track.
-    assert backend.get_single_coverart(
-        f'{TRACK_URI_PREFIX}track-1') == 'jellyfin-album-1.jpg'
-    api.get_coverart_bytes.assert_called_once_with('album-1')
+    assert result['url'] == cached_cover_url()
+    api.get_coverart.assert_called_once_with('album-1', max_size=128)
 
 
-def test_status_cover_uses_album_id(tmp_path):
+def test_image_tag_change_invalidates_the_cached_cover(cover_cache):
+    api = make_api()
+    api.get_coverart.side_effect = [
+        CoverImage(COVER_IMAGE, 'image/jpeg'),
+        CoverImage(COVER_IMAGE_B, 'image/jpeg'),
+    ]
+    backend = make_backend(api, cover_cache=cover_cache)
+    prime_catalog(backend, [album_item(ImageTags={'Primary': 'tag-1'})])
+
+    first = wait_for_cover_result(
+        lambda: backend.get_album_cover(
+            None, None, content_uri=f'{ALBUM_URI_PREFIX}album-1'))
+    assert first['url'] == cached_cover_url(COVER_IMAGE)
+
+    prime_catalog(backend, [album_item(ImageTags={'Primary': 'tag-2'})])
+    second = wait_for_cover_result(
+        lambda: backend.get_album_cover(
+            None, None, content_uri=f'{ALBUM_URI_PREFIX}album-1'))
+
+    assert second['url'] == cached_cover_url(COVER_IMAGE_B)
+    assert api.get_coverart.call_count == 2
+
+
+def test_track_cover_prefers_the_album_cover(cover_cache):
+    api = make_api()
+    backend = make_backend(api, cover_cache=cover_cache)
+    prime_catalog(backend, [album_item(ImageTags={'Primary': 'album-tag'})])
+    backend._remember_track(backend._track_info(
+        track_item(ImageTags={'Primary': 'track-tag'})))
+
+    result = wait_for_cover_result(
+        lambda: backend.get_track_cover(f'{TRACK_URI_PREFIX}track-1'))
+
+    assert result['url'] == cached_cover_url()
+    api.get_coverart.assert_called_once_with('album-1', max_size=300)
+    assert cover_cache.peek(
+        'jellyfin', 'jellyfin:album:album-1', 'album-tag').state == 'ready'
+
+
+def test_track_cover_falls_back_to_the_track_without_album(cover_cache):
+    api = make_api()
+    backend = make_backend(api, cover_cache=cover_cache)
+    backend._remember_track(backend._track_info(
+        track_item(AlbumId='', ImageTags={'Primary': 'track-tag'})))
+
+    result = wait_for_cover_result(
+        lambda: backend.get_track_cover(f'{TRACK_URI_PREFIX}track-1'))
+
+    assert result['url'] == cached_cover_url()
+    api.get_coverart.assert_called_once_with('track-1', max_size=300)
+    assert cover_cache.peek(
+        'jellyfin', 'jellyfin:track:track-1', 'track-tag').state == 'ready'
+
+
+def test_track_cover_falls_back_to_the_track_when_album_cover_is_missing(
+        cover_cache):
+    api = make_api()
+    api.get_coverart.side_effect = [
+        CoverNotFound('no album cover'),
+        CoverImage(COVER_IMAGE, 'image/jpeg'),
+    ]
+    backend = make_backend(api, cover_cache=cover_cache)
+    prime_catalog(backend, [album_item(ImageTags={'Primary': 'album-tag'})])
+    backend._remember_track(backend._track_info(
+        track_item(ImageTags={'Primary': 'track-tag'})))
+
+    pending = backend.get_track_cover(f'{TRACK_URI_PREFIX}track-1')
+    assert pending['state'] == 'pending'
+    wait_for_cover(
+        cover_cache, 'jellyfin', 'jellyfin:album:album-1', 'album-tag',
+        state='missing')
+
+    result = wait_for_cover_result(
+        lambda: backend.get_track_cover(f'{TRACK_URI_PREFIX}track-1'))
+
+    assert result['url'] == cached_cover_url()
+    assert api.get_coverart.call_args_list == [
+        call('album-1', max_size=300),
+        call('track-1', max_size=300),
+    ]
+
+
+def test_track_cover_resolves_restored_metadata_in_background(cover_cache):
+    api = make_api()
+    threads = []
+    started = threading.Event()
+    release = threading.Event()
+
+    def get_item(item_id):
+        threads.append(threading.current_thread().name)
+        started.set()
+        release.wait(timeout=2)
+        return track_item(ImageTags={'Primary': 'track-tag'})
+
+    api.get_item.side_effect = get_item
+    backend = make_backend(api, cover_cache=cover_cache)
+
+    try:
+        result = backend.get_track_cover(f'{TRACK_URI_PREFIX}track-1')
+        assert result['state'] == 'pending'
+        assert started.wait(timeout=2)
+    finally:
+        release.set()
+    backend._track_resolve_queue.join()
+
+    assert threads == ['jellyfin.metadata']
+    ready = wait_for_cover_result(
+        lambda: backend.get_track_cover(f'{TRACK_URI_PREFIX}track-1'))
+    assert ready['url'] == cached_cover_url()
+    assert api.get_coverart.call_args == call('album-1', max_size=300)
+
+
+def test_track_cover_metadata_failure_returns_missing_during_cooldown(
+        cover_cache):
+    api = make_api()
+    api.get_item.side_effect = RuntimeError('offline')
+    backend = make_backend(api, cover_cache=cover_cache)
+
+    assert backend.get_track_cover(
+        f'{TRACK_URI_PREFIX}track-1')['state'] == 'pending'
+    backend._track_resolve_queue.join()
+
+    assert backend.get_track_cover(f'{TRACK_URI_PREFIX}track-1') == {
+        'state': 'missing', 'url': None, 'retry_after': None}
+    api.get_coverart.assert_not_called()
+
+
+def test_track_cover_not_found_returns_missing(cover_cache):
+    api = make_api()
+    api.get_coverart.side_effect = CoverNotFound('no cover')
+    backend = make_backend(api, cover_cache=cover_cache)
+    backend._remember_track(backend._track_info(
+        track_item(AlbumId='', ImageTags={'Primary': 'track-tag'})))
+
+    result = wait_for_cover_result(
+        lambda: backend.get_track_cover(f'{TRACK_URI_PREFIX}track-1'))
+
+    assert result == {'state': 'missing', 'url': None, 'retry_after': None}
+    assert cover_cache.peek(
+        'jellyfin', 'jellyfin:track:track-1', 'track-tag').state == 'missing'
+
+
+def test_cover_network_error_waits_for_the_negative_ttl(cover_cache):
+    api = make_api()
+    api.get_coverart.side_effect = [
+        RuntimeError('offline'),
+        CoverImage(COVER_IMAGE, 'image/jpeg'),
+    ]
+    backend = make_backend(api, cover_cache=cover_cache)
+    prime_catalog(backend, [album_item(ImageTags={'Primary': 'tag-1'})])
+    call_cover = lambda: backend.get_album_cover(  # noqa: E731
+        None, None, content_uri=f'{ALBUM_URI_PREFIX}album-1')
+
+    assert call_cover()['state'] == 'pending'
+    error = wait_for_cover(
+        cover_cache, 'jellyfin', 'jellyfin:album:album-1', 'tag-1',
+        state='error')
+    assert error.retry_after is not None and error.retry_after > 0
+    during_cooldown = call_cover()
+    assert during_cooldown['state'] == 'error'
+    assert during_cooldown['url'] is None
+    assert during_cooldown['retry_after'] is not None
+    assert api.get_coverart.call_count == 1
+
+    time.sleep(0.07)
+    result = wait_for_cover_result(call_cover)
+
+    assert result['url'] == cached_cover_url()
+    assert api.get_coverart.call_count == 2
+
+
+def test_catalog_refresh_prunes_removed_album_covers(cover_cache):
+    api = make_api()
+    backend = make_backend(api, cover_cache=cover_cache)
+    prime_catalog(backend, [
+        album_item(ImageTags={'Primary': 'tag-1'}),
+        album_item(Id='album-2', Name='Album Two',
+                   ImageTags={'Primary': 'tag-2'}),
+    ])
+    seed_album_cover(cover_cache, 'album-1', 'tag-1')
+    seed_album_cover(cover_cache, 'album-2', 'tag-2')
+    remaining = album_item(
+        Id='album-2', Name='Album Two', ImageTags={'Primary': 'tag-2'})
+    api.get_albums.return_value = [remaining]
+
+    backend._fetch_and_store_albums()
+
+    assert cover_cache.peek(
+        'jellyfin', 'jellyfin:album:album-1', 'tag-1').state == 'missing'
+    assert cover_cache.peek(
+        'jellyfin', 'jellyfin:album:album-2', 'tag-2').state == 'ready'
+    api.get_coverart.assert_not_called()
+
+
+def test_status_cover_uses_the_cached_album_cover(cover_cache):
     api = make_api()
     api.get_item.return_value = track_item()
     mpd = make_mpd()
-    backend = make_backend(api, mpd)
-    backend._cover_cache_dir = tmp_path
+    backend = make_backend(api, mpd, cover_cache=cover_cache)
+    prime_catalog(backend, [album_item(ImageTags={'Primary': 'tag-1'})])
     backend.play_single(f'{TRACK_URI_PREFIX}track-1')
-
+    seed_album_cover(cover_cache, 'album-1', 'tag-1')
     mpd.mpd_status = {
         'file': STREAM_URL.format(item_id='track-1'),
         'state': 'play',
         'song': '0',
     }
-    status = backend._normalize_status(mpd.mpd_status)
-    assert status['cover_url'] is None  # download enqueued on first poll
-    backend._cover_write_queue.join()
 
     status = backend._normalize_status(mpd.mpd_status)
-    assert status['cover_url'] == '/cover-cache/jellyfin-album-1.jpg'
-    api.get_coverart_bytes.assert_called_once_with('album-1')
+
+    assert status['cover_url'] == cached_cover_url()
+    api.get_coverart.assert_not_called()
 
 
-def test_get_single_coverart_resolves_raw_stream_url(tmp_path):
-    api = make_api()
-    api.get_item.return_value = track_item()
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
-    (tmp_path / 'jellyfin-album-1.jpg').write_bytes(b'cached-album-cover')
-
-    # A raw stream URL for a track not seen this session resolves through
-    # the embedded item id to the already-cached album cover.
-    assert backend.get_single_coverart(
-        STREAM_URL.format(item_id='track-1')) == 'jellyfin-album-1.jpg'
-    api.get_coverart_bytes.assert_not_called()
-
-
-def test_get_single_coverart_uses_cached_album_cover_for_unmapped_track(tmp_path):
-    api = make_api()
-    api.get_item.return_value = track_item()
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
-    (tmp_path / 'jellyfin-album-1.jpg').write_bytes(b'cached-album-cover')
-
-    # No session playback (e.g. after a restart): the album id is resolved
-    # from the server once and the already-cached album artwork is reused.
-    result = backend.get_single_coverart(f'{TRACK_URI_PREFIX}track-1')
-
-    assert result == 'jellyfin-album-1.jpg'
-    api.get_coverart_bytes.assert_not_called()
-
-
-def test_get_single_coverart_resolves_album_cover_for_unmapped_track(tmp_path):
-    api = make_api()
-    api.get_item.return_value = track_item()
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
-
-    assert backend.get_single_coverart(f'{TRACK_URI_PREFIX}track-1') is None
-    backend._cover_write_queue.join()
-
-    # The pending download is the album cover, not a per-track cover.
-    assert backend.get_single_coverart(
-        f'{TRACK_URI_PREFIX}track-1') == 'jellyfin-album-1.jpg'
-    api.get_coverart_bytes.assert_called_once_with('album-1')
-
-
-def test_get_single_coverart_falls_back_to_track_cover_when_album_unresolvable(tmp_path):
-    api = make_api()
-    api.get_item.return_value = {}
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
-
-    assert backend.get_single_coverart(f'{TRACK_URI_PREFIX}track-1') is None
-    backend._cover_write_queue.join()
-
-    # Without an AlbumId the previous per-track fallback stays intact.
-    assert backend.get_single_coverart(
-        f'{TRACK_URI_PREFIX}track-1') == 'jellyfin-track-1.jpg'
-    api.get_coverart_bytes.assert_called_once_with('track-1')
-
-
-def test_status_resolves_unmapped_stream_off_the_poller_thread(tmp_path):
+def test_status_does_not_trigger_a_cover_download(cover_cache):
     api = make_api()
     api.get_item.return_value = track_item()
     mpd = make_mpd()
-    backend = make_backend(api, mpd)
-    backend._cover_cache_dir = tmp_path
+    backend = make_backend(api, mpd, cover_cache=cover_cache)
+    backend.play_single(f'{TRACK_URI_PREFIX}track-1')
+    mpd.mpd_status = {
+        'file': STREAM_URL.format(item_id='track-1'),
+        'state': 'play',
+        'song': '0',
+    }
+
+    status = backend._normalize_status(mpd.mpd_status)
+
+    assert status['cover_url'] is None
+    api.get_coverart.assert_not_called()
+
+
+def test_status_resolves_unmapped_stream_off_the_poller_thread(cover_cache):
+    api = make_api()
+    api.get_item.return_value = track_item()
+    mpd = make_mpd()
+    backend = make_backend(api, mpd, cover_cache=cover_cache)
     mpd.mpd_status = {
         'file': STREAM_URL.format(item_id='track-1'),
         'state': 'play',
@@ -957,22 +1165,18 @@ def test_status_resolves_unmapped_stream_off_the_poller_thread(tmp_path):
 
     backend._track_resolve_queue.join()
     status = backend._normalize_status(mpd.mpd_status)
-    # The next poll publishes the resolved metadata: the stable URI, the
-    # track data and (after the download) the album cover.
+    # The next poll publishes the resolved metadata. The cover URL stays
+    # null until a cover request has filled the cache.
     assert status['file'] == f'{TRACK_URI_PREFIX}track-1'
     assert status['title'] == 'Track One'
     assert status['artist'] == 'Artist One'
     assert status['album'] == 'Album One'
     assert status['duration'] == '12'
     assert status['cover_url'] is None
-    backend._cover_write_queue.join()
-
-    status = backend._normalize_status(mpd.mpd_status)
-    assert status['cover_url'] == '/cover-cache/jellyfin-album-1.jpg'
-    api.get_coverart_bytes.assert_called_once_with('album-1')
+    api.get_coverart.assert_not_called()
 
 
-def test_status_resolves_restored_track_on_the_metadata_worker(tmp_path):
+def test_status_resolves_restored_track_on_the_metadata_worker(cover_cache):
     threads = []
 
     def record_thread(item_id):
@@ -982,8 +1186,7 @@ def test_status_resolves_restored_track_on_the_metadata_worker(tmp_path):
     api = make_api()
     api.get_item.side_effect = record_thread
     mpd = make_mpd()
-    backend = make_backend(api, mpd)
-    backend._cover_cache_dir = tmp_path
+    backend = make_backend(api, mpd, cover_cache=cover_cache)
     mpd.mpd_status = {
         'file': STREAM_URL.format(item_id='track-1'),
         'state': 'play',
@@ -996,13 +1199,13 @@ def test_status_resolves_restored_track_on_the_metadata_worker(tmp_path):
     assert api.get_item.call_args == call('track-1')
 
 
-def test_status_cover_uses_cached_album_cover_for_unmapped_stream(tmp_path):
+def test_status_cover_uses_cached_album_cover_for_unmapped_stream(cover_cache):
     api = make_api()
     api.get_item.return_value = track_item()
     mpd = make_mpd()
-    backend = make_backend(api, mpd)
-    backend._cover_cache_dir = tmp_path
-    (tmp_path / 'jellyfin-album-1.jpg').write_bytes(b'cached-album-cover')
+    backend = make_backend(api, mpd, cover_cache=cover_cache)
+    prime_catalog(backend, [album_item(ImageTags={'Primary': 'tag-1'})])
+    seed_album_cover(cover_cache, 'album-1', 'tag-1')
     mpd.mpd_status = {
         'file': STREAM_URL.format(item_id='track-1'),
         'state': 'play',
@@ -1015,16 +1218,15 @@ def test_status_cover_uses_cached_album_cover_for_unmapped_stream(tmp_path):
 
     # The album cover of the restored track comes from the cache: nothing is
     # downloaded again after a restart.
-    assert status['cover_url'] == '/cover-cache/jellyfin-album-1.jpg'
-    api.get_coverart_bytes.assert_not_called()
+    assert status['cover_url'] == cached_cover_url()
+    api.get_coverart.assert_not_called()
 
 
-def test_unresolvable_track_metadata_is_retried_after_cooldown(tmp_path):
+def test_unresolvable_track_metadata_is_retried_after_cooldown(cover_cache):
     api = make_api()
     api.get_item.side_effect = [RuntimeError('offline'), track_item()]
     mpd = make_mpd()
-    backend = make_backend(api, mpd)
-    backend._cover_cache_dir = tmp_path
+    backend = make_backend(api, mpd, cover_cache=cover_cache)
     mpd.mpd_status = {
         'file': STREAM_URL.format(item_id='track-1'),
         'state': 'play',
@@ -1052,110 +1254,47 @@ def test_unresolvable_track_metadata_is_retried_after_cooldown(tmp_path):
     assert status['file'] == f'{TRACK_URI_PREFIX}track-1'
 
 
-def test_album_resolve_failure_can_be_retried_after_cooldown(tmp_path):
+def test_legacy_album_cover_api_returns_the_cached_filename(cover_cache):
     api = make_api()
-    api.get_item.side_effect = [RuntimeError('offline'), track_item()]
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
+    backend = make_backend(api, cover_cache=cover_cache)
+    prime_catalog(backend, [album_item(ImageTags={'Primary': 'tag-1'})])
 
-    # A failed lookup is not memoized: a server that does not answer for a
-    # moment (e.g. while the box is still booting) must not disable the
-    # cover for the rest of the run.
-    assert backend._resolve_album_id('track-1') is None
-    # ... but it is not repeated immediately either.
-    assert backend._resolve_album_id('track-1') is None
-    assert api.get_item.call_count == 1
+    assert backend.get_album_coverart(
+        None, None, content_uri=f'{ALBUM_URI_PREFIX}album-1') is None
+    wait_for_cover(
+        cover_cache, 'jellyfin', 'jellyfin:album:album-1', 'tag-1')
 
-    backend._album_resolve_retry_after['track-1'] = time.monotonic() - 1.0
-
-    assert backend._resolve_album_id('track-1') == 'album-1'
-    assert api.get_item.call_count == 2
+    assert backend.get_album_coverart(
+        None, None, content_uri=f'{ALBUM_URI_PREFIX}album-1') == (
+            f'{hashlib.sha256(COVER_IMAGE).hexdigest()}.jpg')
 
 
-def test_cover_cache_is_memoized_and_written_async(tmp_path):
+def test_legacy_track_cover_api_uses_the_album_cover(cover_cache):
     api = make_api()
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
+    backend = make_backend(api, cover_cache=cover_cache)
+    prime_catalog(backend, [album_item(ImageTags={'Primary': 'tag-1'})])
+    backend._remember_track(backend._track_info(track_item()))
 
-    assert backend._cache_coverart('track-1') is None
-    backend._cover_write_queue.join()
+    assert backend.get_single_coverart(f'{TRACK_URI_PREFIX}track-1') is None
+    wait_for_cover(
+        cover_cache, 'jellyfin', 'jellyfin:album:album-1', 'tag-1')
 
-    assert backend._cache_coverart('track-1') == 'jellyfin-track-1.jpg'
-    assert (tmp_path / 'jellyfin-track-1.jpg').exists()
-    api.get_coverart_bytes.assert_called_once_with('track-1')
+    assert backend.get_single_coverart(f'{TRACK_URI_PREFIX}track-1') == (
+        f'{hashlib.sha256(COVER_IMAGE).hexdigest()}.jpg')
+    api.get_coverart.assert_called_once_with('album-1', max_size=300)
 
 
-def test_cover_url_is_prefixed(tmp_path):
+def test_legacy_cover_api_resolves_a_raw_stream_url(cover_cache):
     api = make_api()
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
+    backend = make_backend(api, cover_cache=cover_cache)
+    prime_catalog(backend, [album_item(ImageTags={'Primary': 'tag-1'})])
+    backend._remember_track(backend._track_info(track_item()))
+    seed_album_cover(cover_cache, 'album-1', 'tag-1')
 
-    assert backend._cover_url('track-1') is None
-    backend._cover_write_queue.join()
-
-    assert backend._cover_url('track-1') == '/cover-cache/jellyfin-track-1.jpg'
-
-
-def test_cover_download_failure_can_be_retried_after_cooldown(tmp_path):
-    api = make_api()
-    api.get_coverart_bytes.side_effect = [RuntimeError('offline'), b'image']
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
-
-    assert backend._cache_coverart('track-1') is None
-    backend._cover_write_queue.join()
-
-    # The failed download forgot the pending entry and applied a cooldown:
-    # an immediate request must not re-enqueue (no retry storm).
-    assert backend._cache_coverart('track-1') is None
-    assert backend._cover_write_queue.empty()
-
-    # Once the cooldown has expired the next request triggers the retry.
-    backend._cover_retry_after['track-1'] = time.monotonic() - 1.0
-    assert backend._cache_coverart('track-1') is None
-    backend._cover_write_queue.join()
-
-    assert backend._cache_coverart('track-1') == 'jellyfin-track-1.jpg'
-    assert api.get_coverart_bytes.call_count == 2
-
-
-def test_cover_download_failure_does_not_storm_retries(tmp_path):
-    api = make_api()
-    api.get_coverart_bytes.side_effect = [RuntimeError('offline')]
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
-
-    assert backend._cache_coverart('track-1') is None
-    backend._cover_write_queue.join()
-    assert api.get_coverart_bytes.call_count == 1
-
-    # Simulate repeated status-poller ticks: none of them may re-enqueue
-    # while the cooldown is active.
-    for _ in range(20):
-        assert backend._cache_coverart('track-1') is None
-    assert backend._cover_write_queue.empty()
-    assert api.get_coverart_bytes.call_count == 1
-    assert 'track-1' in backend._cover_retry_after
-
-
-def test_cover_reuses_existing_file_after_restart(tmp_path):
-    api = make_api()
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
-    (tmp_path / 'jellyfin-track-1.jpg').write_bytes(b'existing-cover')
-
-    assert backend._cache_coverart('track-1') == 'jellyfin-track-1.jpg'
-    api.get_coverart_bytes.assert_not_called()
-
-
-def test_cover_url_reuses_existing_file_after_restart(tmp_path):
-    api = make_api()
-    backend = make_backend(api)
-    backend._cover_cache_dir = tmp_path
-    (tmp_path / 'jellyfin-track-1.jpg').write_bytes(b'existing-cover')
-
-    assert backend._cover_url('track-1') == '/cover-cache/jellyfin-track-1.jpg'
-    api.get_coverart_bytes.assert_not_called()
+    assert backend.get_single_coverart(
+        STREAM_URL.format(item_id='track-1')) == (
+            f'{hashlib.sha256(COVER_IMAGE).hexdigest()}.jpg')
+    api.get_coverart.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -1163,7 +1302,8 @@ def test_cover_url_reuses_existing_file_after_restart(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_restore_claims_the_stream_mpd_restored_and_adopts(tmp_path, monkeypatch):
+def test_restore_claims_the_stream_mpd_restored_and_adopts(
+        monkeypatch, cover_cache):
     monkeypatch.setattr(jellyfin_backend, 'RESTORE_POLL_INTERVAL', 0.01)
     api = make_api()
     api.get_item.return_value = track_item()
@@ -1173,9 +1313,8 @@ def test_restore_claims_the_stream_mpd_restored_and_adopts(tmp_path, monkeypatch
         'state': 'pause',
         'song': '2',
     }
-    backend = make_backend(api, mpd)
-    backend._cover_cache_dir = tmp_path
-    (tmp_path / 'jellyfin-album-1.jpg').write_bytes(b'cached-album-cover')
+    backend = make_backend(api, mpd, cover_cache=cover_cache)
+    seed_album_cover(cover_cache, 'album-1')
     adopted = threading.Event()
 
     backend.start_restore(adopted.set)
@@ -1190,9 +1329,9 @@ def test_restore_claims_the_stream_mpd_restored_and_adopts(tmp_path, monkeypatch
     status = backend._normalize_status(mpd.mpd_status)
     assert status['file'] == f'{TRACK_URI_PREFIX}track-1'
     assert status['title'] == 'Track One'
-    assert status['cover_url'] == '/cover-cache/jellyfin-album-1.jpg'
+    assert status['cover_url'] == cached_cover_url()
     assert 'secret-token' not in str(status)
-    api.get_coverart_bytes.assert_not_called()
+    api.get_coverart.assert_not_called()
 
 
 def test_restore_ignores_content_of_other_providers(monkeypatch):
@@ -1313,7 +1452,7 @@ def test_publish_status_catches_errors(monkeypatch):
     backend = make_backend(mpd=mpd)
     backend._active = True
     # Force _normalize_status to raise inside _publish_status.
-    backend._cover_url = Mock(side_effect=RuntimeError('boom'))
+    backend._status_cover_url = Mock(side_effect=RuntimeError('boom'))
 
     backend._publish_status()
 
@@ -1600,11 +1739,12 @@ def test_component_id_from_uri_without_prefix():
 # ---------------------------------------------------------------------------
 
 
-def make_player_ctrl():
+def make_player_ctrl(cover_cache=None):
     return SimpleNamespace(
         _get_backend=Mock(return_value=make_mpd()),
         register_backend=Mock(),
         adopt_backend=Mock(),
+        cover_cache=cover_cache,
     )
 
 
@@ -1812,6 +1952,52 @@ def test_configure_jellyfin_default_request_timeout():
         'players', 'jellyfin', 'request_timeout', value=30)
 
     assert timeout == 30
+
+
+def test_configure_jellyfin_reads_cover_max_size(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        'jukebox.multitimer.GenericEndlessTimerClass', FakeTimer)
+    enable_jellyfin(tmp_path, cover_max_size=128)
+
+    backend = configure_jellyfin(make_player_ctrl())
+
+    assert backend._cover_max_size == 128
+
+
+def test_configure_jellyfin_default_cover_max_size(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        'jukebox.multitimer.GenericEndlessTimerClass', FakeTimer)
+    enable_jellyfin(tmp_path)
+
+    backend = configure_jellyfin(make_player_ctrl())
+
+    assert backend._cover_max_size == 300
+
+
+def test_configure_jellyfin_invalid_cover_max_size_falls_back(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        'jukebox.multitimer.GenericEndlessTimerClass', FakeTimer)
+    enable_jellyfin(tmp_path, cover_max_size='abc')
+
+    backend = configure_jellyfin(make_player_ctrl())
+
+    assert backend._cover_max_size == 300
+
+
+def test_configure_jellyfin_uses_the_shared_cover_cache(
+        tmp_path, monkeypatch, cover_cache):
+    monkeypatch.setattr(
+        'jukebox.multitimer.GenericEndlessTimerClass', FakeTimer)
+    monkeypatch.setattr(
+        'components.jellyfin.JellyfinApiClient',
+        Mock(return_value=make_identified_api()))
+    enable_jellyfin(tmp_path)
+
+    backend = configure_jellyfin(make_player_ctrl(cover_cache))
+
+    assert backend._cover_cache is cover_cache
+    wait_for_fetch_finished(backend)
 
 
 def test_configure_jellyfin_invalid_cache_ttl_falls_back(tmp_path, monkeypatch):

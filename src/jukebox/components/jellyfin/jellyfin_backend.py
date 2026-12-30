@@ -10,11 +10,10 @@ import queue
 import re
 import threading
 import time
-from pathlib import Path
 
-import jukebox.cfghandler
 import jukebox.multitimer as multitimer
 import jukebox.publishing as publishing
+from jukebox.covercache import CoverResult
 
 
 ALBUM_URI_PREFIX = 'service:jellyfin:album:'
@@ -24,10 +23,9 @@ TRACK_URI_PREFIX = 'service:jellyfin:track:'
 #: request bounded so large libraries cannot exhaust the request timeout.
 ALBUM_PAGE_SIZE = 500
 
-#: Seconds a failed cover download is not retried. Without this, the status
-#: poller (0.25 s) would re-enqueue the same cover on every tick against an
-#: offline server (~4 requests/second).
-COVER_RETRY_DELAY = 60.0
+#: Seconds a cover request waits while the metadata of a restored track is
+#: still being resolved in the background.
+COVER_PENDING_RETRY = 1.0
 
 #: Seconds a failed track metadata lookup is not retried. The status poller
 #: asks for the metadata of the stream MPD is on, so a server that cannot
@@ -79,21 +77,19 @@ def component_id_from_uri(uri, prefix=None):
 class JellyfinBackend:
     """Duck-typed player backend exposing a Jellyfin catalog and MPD playback."""
 
-    def __init__(self, api, mpd, cache_ttl=300.0, catalog_store=None):
+    def __init__(self, api, mpd, cache_ttl=300.0, catalog_store=None,
+                 cover_cache=None, cover_max_size=300):
         self._api = api
         self._mpd = mpd
         self._catalog_store = catalog_store
+        self._cover_cache = cover_cache
+        self._cover_max_size = int(cover_max_size or 300)
         self._active = False
         # stream URL -> {uri, title, artist, album, duration, track, item_id}
         self._stream_to_track = {}
         # item id -> track metadata (same entries, keyed by the stable item id
         # so a normalized MPD stream URL can still be resolved to a track).
         self._track_by_item_id = {}
-        # track id -> album id, resolved from the server once for tracks that
-        # were not seen this session (e.g. the playlist was restored after a
-        # restart). Keeps covers on the per-album artwork instead of falling
-        # back to a per-track cover.
-        self._track_album_id = {}
         # Stream URLs that could not be mapped to a track and were masked from
         # the published status (throttles the warning to once per URL/playlist).
         self._unmapped_stream_warnings = set()
@@ -107,6 +103,8 @@ class JellyfinBackend:
                 stored = catalog_store.load(host, user_id)
                 if stored:
                     self._catalog_cache = stored
+        self._album_image_tags = self._catalog_image_tags(
+            self._catalog_cache or [])
         self._cache_ttl = float(cache_ttl or 300)
         # Catalog cache access is guarded by a condition so a large library is
         # fetched by at most one thread at a time (background warm-up vs. RPC
@@ -117,29 +115,12 @@ class JellyfinBackend:
         # retried (negative caching, see _get_cached_albums).
         self._catalog_fetch_error_until = 0.0
         self._warmup_started = False
-        self._cover_cache_dir = Path(
-            jukebox.cfghandler.get_handler('jukebox').setndefault(
-                'webapp', 'coverart_cache_path',
-                value='../../src/webapp/build/cover-cache')
-        ).expanduser()
-        # Cover art is resolved lazily (memoized per item) and written by a
-        # background worker so neither playback nor the status poller ever
-        # blocks on network or disk I/O.
-        self._cover_memo = {}
-        # item id -> monotonic timestamp until which a failed download is not
-        # retried (prevents a retry storm from the 0.25 s status poller).
-        self._cover_retry_after = {}
-        self._cover_write_queue = queue.Queue()
-        self._cover_worker = threading.Thread(
-            target=self._cover_worker_loop, daemon=True)
-        self._cover_worker.start()
         # Metadata of a track that was not played in this process (MPD
         # restores its queue across a restart) is looked up by a background
         # worker as well, so the status poller never waits for the network.
         self._track_resolve_queue = queue.Queue()
         self._track_resolve_pending = set()
         self._track_resolve_retry_after = {}
-        self._album_resolve_retry_after = {}
         self._track_resolve_worker = threading.Thread(
             target=self._track_resolve_loop,
             name='jellyfin.metadata',
@@ -187,14 +168,15 @@ class JellyfinBackend:
             album_id = album.get('Id')
             if not album_id:
                 continue
-            filename = self._peek_coverart(album_id)
+            cover = self._peek_album_cover(
+                album_id, self._primary_image_tag(album))
             items.append({
                 'provider': 'jellyfin',
                 'content_type': 'album',
                 'content_uri': f'{ALBUM_URI_PREFIX}{album_id}',
                 'albumartist': album.get('AlbumArtist', ''),
                 'album': album.get('Name', ''),
-                'cover_url': f'/cover-cache/{filename}' if filename else None,
+                'cover_url': cover.url if cover.state == 'ready' else None,
             })
         return items
 
@@ -237,10 +219,46 @@ class JellyfinBackend:
         with self._catalog_cond:
             self._catalog_cache = albums
             self._catalog_cache_ts = time.monotonic()
+            self._album_image_tags = self._catalog_image_tags(albums)
             self._catalog_fetching = False
             self._catalog_fetch_error_until = 0.0
             self._catalog_cond.notify_all()
+        self._prune_album_covers(albums)
         return albums
+
+    @staticmethod
+    def _primary_image_tag(item):
+        """Return the primary image tag of an item DTO, if present."""
+        tags = item.get('ImageTags') if isinstance(item, dict) else None
+        if not isinstance(tags, dict):
+            return ''
+        return str(tags.get('Primary') or '')
+
+    @classmethod
+    def _catalog_image_tags(cls, albums):
+        tags = {}
+        for album in albums or []:
+            if not isinstance(album, dict) or not album.get('Id'):
+                continue
+            tags[str(album['Id'])] = cls._primary_image_tag(album)
+        return tags
+
+    def _album_image_tag(self, album_id):
+        return self._album_image_tags.get(str(album_id), '')
+
+    def _prune_album_covers(self, albums):
+        if self._cover_cache is None:
+            return
+        keep = {
+            f'jellyfin:album:{album["Id"]}'
+            for album in albums or []
+            if isinstance(album, dict) and album.get('Id')
+        }
+        try:
+            self._cover_cache.prune('jellyfin', keep)
+        except Exception as error:
+            logger.warning(
+                "Could not prune the Jellyfin cover cache: %s", error)
 
     def _refresh_albums_worker(self):
         """Background catalog refresh started when the TTL expired."""
@@ -473,6 +491,7 @@ class JellyfinBackend:
             # identical artwork for every track), see _normalize_status and
             # get_single_coverart.
             'album_id': item.get('AlbumId', ''),
+            'image_tag': self._primary_image_tag(item),
         }
 
     def _play_streams(self, stream_urls, stream_to_track=None):
@@ -600,9 +619,6 @@ class JellyfinBackend:
         if not item_id:
             return
         self._track_by_item_id[item_id] = track
-        album_id = track.get('album_id')
-        if album_id:
-            self._track_album_id[item_id] = album_id
 
     def _request_track_resolution(self, item_id):
         """Look up the metadata of a track that MPD restored, in the background.
@@ -646,7 +662,7 @@ class JellyfinBackend:
     # Cover art
     # ------------------------------------------------------------------
 
-    def get_single_coverart(self, song_url, provider=None):
+    def _track_id_from_cover_url(self, song_url):
         track_id = component_id_from_uri(song_url)
         if track_id is None:
             # Defensive: a client may pass the raw MPD stream URL instead of
@@ -660,133 +676,117 @@ class JellyfinBackend:
             match = _STREAM_URL_ITEM_ID_RE.search(song_url)
             if match:
                 track_id = match.group('item_id')
-        if track_id is None:
-            return None
-        # Prefer the album cover so the cache keeps one file per album (the
-        # artwork is identical for every track). The track metadata is only
-        # known for items seen this session; for any other track the album id
-        # is resolved from the server once so the already-cached album artwork
-        # is reused instead of downloading a per-track cover.
-        track = self._track_by_item_id.get(track_id) or {}
-        item_id = track.get('album_id') or self._resolve_album_id(track_id)
-        return self._cache_coverart(item_id or track_id)
+        return track_id
 
-    def get_album_coverart(self, albumartist, album, content_uri=None, provider=None):
+    def _fetch_cover(self, item_id):
+        return self._api.get_coverart(
+            item_id, max_size=self._cover_max_size)
+
+    def _resolve_cover(self, source_key, version, item_id):
+        if self._cover_cache is None:
+            return CoverResult('missing')
+        return self._cover_cache.resolve(
+            'jellyfin', source_key, version,
+            lambda: self._fetch_cover(item_id))
+
+    def _album_cover_result(self, album_id):
+        if not album_id:
+            return CoverResult('missing')
+        return self._resolve_cover(
+            f'jellyfin:album:{album_id}',
+            self._album_image_tag(album_id), album_id)
+
+    def _track_cover_result(self, track_id, track):
+        if not track_id:
+            return CoverResult('missing')
+        return self._resolve_cover(
+            f'jellyfin:track:{track_id}',
+            str(track.get('image_tag') or ''), track_id)
+
+    def _peek_album_cover(self, album_id, image_tag=None):
+        if not album_id or self._cover_cache is None:
+            return CoverResult('missing')
+        if image_tag is None:
+            image_tag = self._album_image_tag(album_id)
+        return self._cover_cache.peek(
+            'jellyfin', f'jellyfin:album:{album_id}',
+            str(image_tag or ''))
+
+    def _peek_track_cover(self, track_id, image_tag=''):
+        if not track_id or self._cover_cache is None:
+            return CoverResult('missing')
+        return self._cover_cache.peek(
+            'jellyfin', f'jellyfin:track:{track_id}',
+            str(image_tag or ''))
+
+    def _pending_track_cover(self, track_id):
+        if track_id in self._track_resolve_pending:
+            return CoverResult('pending', None, COVER_PENDING_RETRY)
+        if time.monotonic() < self._track_resolve_retry_after.get(track_id, 0.0):
+            return CoverResult('missing')
+        self._request_track_resolution(track_id)
+        return CoverResult('pending', None, COVER_PENDING_RETRY)
+
+    def _track_cover_for_url(self, song_url):
+        track_id = self._track_id_from_cover_url(song_url)
+        if track_id is None:
+            return CoverResult('missing')
+        track = self._track_by_item_id.get(track_id)
+        if track is None:
+            return self._pending_track_cover(track_id)
+        album_id = track.get('album_id')
+        if album_id:
+            result = self._album_cover_result(album_id)
+            if result.state != 'missing':
+                return result
+        return self._track_cover_result(track_id, track)
+
+    def get_track_cover(self, song_url, provider=None):
+        return self._track_cover_for_url(song_url).as_dict()
+
+    def get_album_cover(self, albumartist, album, content_uri=None,
+                        provider=None):
         album_id = (self._content_uri_to_album_id(content_uri)
                     or self._find_album_id(albumartist, album))
-        return self._cache_coverart(album_id) if album_id else None
-
-    def _resolve_album_id(self, track_id):
-        """Return the album id a track belongs to, resolving it once.
-
-        Tracks are only mapped to their album while a playlist built by this
-        backend is playing; for a queue MPD restored the album id is fetched
-        from the server, so covers keep resolving to the per-album artwork
-        instead of a per-track cover.
-
-        Only a successful lookup is memoized. A failure is retried after
-        :data:`TRACK_RESOLVE_RETRY_DELAY` seconds, so a server that does not
-        answer for a moment (e.g. while the box is still booting) cannot
-        disable the cover for the rest of the run.
-        """
-        if track_id in self._track_album_id:
-            return self._track_album_id[track_id]
-        if time.monotonic() < self._album_resolve_retry_after.get(track_id, 0.0):
-            return None
-        try:
-            item = self._api.get_item(track_id)
-        except Exception as error:
-            logger.warning(
-                "Could not resolve the album for track %s: %s",
-                track_id, error)
-            item = None
-        album_id = (item or {}).get('AlbumId') or None
-        if album_id is None:
-            self._album_resolve_retry_after[track_id] = (
-                time.monotonic() + TRACK_RESOLVE_RETRY_DELAY)
-            return None
-        self._track_album_id[track_id] = album_id
-        self._album_resolve_retry_after.pop(track_id, None)
-        return album_id
+        if not album_id:
+            return CoverResult('missing').as_dict()
+        return self._album_cover_result(album_id).as_dict()
 
     @staticmethod
-    def _cover_filename(item_id):
-        return f'jellyfin-{item_id}.jpg'
-
-    def _peek_coverart(self, item_id):
-        """Return the cached cover filename for ``item_id`` without downloading.
-
-        Like :meth:`_cache_coverart` for covers already on disk, but never
-        enqueues a download: used to attach ``cover_url`` to catalog items so
-        the WebApp renders cached covers immediately. Items without a cached
-        cover keep ``cover_url`` ``None`` and are resolved lazily through
-        ``get_album_coverart``/``get_single_coverart`` as before.
-        """
-        if item_id is None:
-            return None
-        if item_id in self._cover_memo:
-            return self._cover_memo[item_id] or None
-        if time.monotonic() < self._cover_retry_after.get(item_id, 0.0):
-            # A previous download failed recently; do not re-enqueue yet.
-            return None
-        filename = self._cover_filename(item_id)
-        if (self._cover_cache_dir / filename).is_file():
-            self._cover_memo[item_id] = filename
-            return filename
+    def _legacy_cover_name(result):
+        if result.state == 'ready' and result.url:
+            return result.url.rsplit('/', 1)[-1]
         return None
 
-    def _cache_coverart(self, item_id):
-        """Return the cached cover filename for ``item_id``, downloading lazily.
+    def get_single_coverart(self, song_url, provider=None):
+        return self._legacy_cover_name(
+            self._track_cover_for_url(song_url))
 
-        Memoized (at most one download per item) and non-blocking. Covers
-        already present in the cache directory are reused immediately, so a
-        restart does not require re-downloading. The first call for a missing
-        cover enqueues the download on the background worker and returns
-        ``None``; later calls return the bare filename once the worker has
-        finished. A failed download is not retried for ``COVER_RETRY_DELAY``
-        seconds, so the 0.25 s status poller cannot hammer a failing server.
-        """
-        if item_id is None:
+    def get_album_coverart(self, albumartist, album, content_uri=None,
+                           provider=None):
+        album_id = (self._content_uri_to_album_id(content_uri)
+                    or self._find_album_id(albumartist, album))
+        if not album_id:
             return None
-        if item_id in self._cover_memo:
-            return self._cover_memo[item_id] or None
-        if time.monotonic() < self._cover_retry_after.get(item_id, 0.0):
-            # A previous download failed recently; do not re-enqueue yet.
-            return None
-        filename = self._cover_filename(item_id)
-        if (self._cover_cache_dir / filename).is_file():
-            self._cover_memo[item_id] = filename
-            return filename
-        self._cover_memo[item_id] = None
-        self._cover_write_queue.put(item_id)
-        return None
-
-    def _cover_worker_loop(self):
-        """Background worker downloading and writing cover images."""
-        while True:
-            item_id = self._cover_write_queue.get()
-            try:
-                image_bytes = self._api.get_coverart_bytes(item_id)
-                filename = self._cover_filename(item_id)
-                self._cover_cache_dir.mkdir(parents=True, exist_ok=True)
-                (self._cover_cache_dir / filename).write_bytes(image_bytes)
-            except Exception as error:
-                logger.warning(
-                    "Could not fetch Jellyfin cover art for %s: %s", item_id, error)
-                # Forget the pending entry and apply a cooldown, so the status
-                # poller does not retry the download on every tick.
-                self._cover_memo.pop(item_id, None)
-                self._cover_retry_after[item_id] = time.monotonic() + COVER_RETRY_DELAY
-            else:
-                self._cover_memo[item_id] = filename
-                self._cover_retry_after.pop(item_id, None)
-            finally:
-                self._cover_write_queue.task_done()
+        return self._legacy_cover_name(
+            self._album_cover_result(album_id))
 
     def _cover_url(self, item_id):
-        """Prefixed ``/cover-cache/`` URL for the playerstatus cover field."""
-        filename = self._cache_coverart(item_id)
-        return f'/cover-cache/{filename}' if filename else None
+        result = self._peek_album_cover(item_id)
+        return result.url if result.state == 'ready' else None
+
+    def _status_cover_url(self, track):
+        album_id = track.get('album_id')
+        if album_id:
+            url = self._cover_url(album_id)
+            if url:
+                return url
+        track_id = track.get('item_id')
+        if not track_id:
+            return None
+        result = self._peek_track_cover(
+            track_id, track.get('image_tag', ''))
+        return result.url if result.state == 'ready' else None
 
     # ------------------------------------------------------------------
     # Status
@@ -839,7 +839,6 @@ class JellyfinBackend:
                 if stream_item_id in self._track_resolve_retry_after:
                     self._warn_unmapped_stream(file_url)
                 file_url = ''
-        cover_item_id = track.get('album_id') or track.get('item_id')
         return {
             'state': mpd_status.get('state', 'stop'),
             'songid': track.get('uri') or mpd_status.get('songid'),
@@ -854,7 +853,7 @@ class JellyfinBackend:
             'duration': str(track.get('duration', 0)),
             'file': track.get('uri') or file_url,
             'provider': 'jellyfin',
-            'cover_url': self._cover_url(cover_item_id),
+            'cover_url': self._status_cover_url(track),
         }
 
     @classmethod
