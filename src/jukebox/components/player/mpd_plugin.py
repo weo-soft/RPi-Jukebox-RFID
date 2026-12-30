@@ -1,4 +1,5 @@
 import logging
+import os
 
 import components.player
 import jukebox.cfghandler
@@ -33,6 +34,8 @@ def initialize_mpd_player(plugin_module_name: str) -> PlayerCoordinator:
         music_library_path = components.player.get_music_library_path()
         if music_library_path is not None:
             logger.info(f"Change user rights for {music_library_path}")
-            misc.recursive_chmod(music_library_path, mode_files=0o666, mode_dirs=0o777)
+            misc.recursive_chmod(
+                music_library_path, mode_files=0o666, mode_dirs=0o777,
+                exclude_paths=[os.path.join(music_library_path, 'usb')])
 
     return player_ctrl
