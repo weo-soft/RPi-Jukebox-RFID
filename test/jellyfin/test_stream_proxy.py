@@ -520,3 +520,107 @@ def test_unreachable_mpd_is_retried_in_the_background():
     assert client.cleared
     assert len([call for call in client.calls if call[0] == 'add']) == 3
     cleanup.stop()
+
+
+class FakeOffline:
+    def __init__(self, files=None):
+        self.files = files or {}
+        self.errors = []
+
+    def local_file(self, item_id):
+        return self.files.get(item_id)
+
+    def mark_local_error(self, item_id):
+        self.errors.append(item_id)
+
+
+@pytest.fixture
+def local_proxy(tmp_path):
+    port = free_port()
+    api = FakeApi()
+    offline = FakeOffline()
+    proxy = JellyfinStreamProxy(
+        api,
+        bind_address='127.0.0.1',
+        port=port,
+        public_url=f'http://127.0.0.1:{port}',
+        offline=offline,
+        secret_store=SecretStore('jellyfin', tmp_path / 'secrets'),
+        upstream_retry_window=0.05,
+        upstream_retry_delay=0.01,
+    )
+    proxy.start()
+    yield proxy, api, offline, tmp_path
+    proxy.stop()
+
+
+def test_local_file_is_served_without_contacting_the_server(local_proxy):
+    proxy, api, offline, tmp_path = local_proxy
+    path = tmp_path / 'offline.mp3'
+    path.write_bytes(b'0123456789')
+    offline.files['track-1'] = (path, 'audio/mpeg')
+
+    status, headers, body = http_request(proxy, 'GET', proxy.url_for_item('track-1'))
+
+    assert status == 200
+    assert body == b'0123456789'
+    assert headers['content-type'] == 'audio/mpeg'
+    assert headers['accept-ranges'] == 'bytes'
+    assert api.calls == []
+    assert offline.errors == []
+
+
+def test_local_file_serves_byte_ranges_and_head(local_proxy):
+    proxy, api, offline, tmp_path = local_proxy
+    path = tmp_path / 'offline.mp3'
+    path.write_bytes(b'0123456789')
+    offline.files['track-1'] = (path, 'audio/mpeg')
+    url = proxy.url_for_item('track-1')
+
+    status, headers, body = http_request(
+        proxy, 'GET', url, headers={'Range': 'bytes=2-5'})
+    assert status == 206
+    assert body == b'2345'
+    assert headers['content-range'] == 'bytes 2-5/10'
+    assert headers['content-length'] == '4'
+
+    status, headers, body = http_request(proxy, 'HEAD', url)
+    assert status == 200
+    assert body == b''
+    assert headers['content-length'] == '10'
+    assert api.calls == []
+
+    status, headers, body = http_request(
+        proxy, 'GET', url, headers={'Range': 'bytes=20-'})
+    assert status == 416
+    assert headers['content-range'] == 'bytes */10'
+    assert body == b''
+    assert api.calls == []
+
+
+def test_missing_local_file_falls_back_to_the_server(local_proxy):
+    proxy, api, _offline, _tmp_path = local_proxy
+    api.responses.append(FakeUpstreamResponse(
+        headers={'Content-Type': 'audio/mpeg'}, body=b'remote'))
+
+    status, _headers, body = http_request(
+        proxy, 'GET', proxy.url_for_item('track-1'))
+
+    assert status == 200
+    assert body == b'remote'
+    assert api.calls == [('track-1', None)]
+
+
+def test_unreadable_local_file_is_marked_and_falls_back(local_proxy):
+    proxy, api, offline, tmp_path = local_proxy
+    offline.files['track-1'] = (tmp_path, 'audio/mpeg')
+    api.responses.append(FakeUpstreamResponse(
+        headers={'Content-Type': 'audio/mpeg'}, body=b'remote'))
+
+    status, _headers, body = http_request(
+        proxy, 'GET', proxy.url_for_item('track-1'))
+
+    assert status == 200
+    assert body == b'remote'
+    assert offline.errors == ['track-1']
+    assert api.calls == [('track-1', None)]

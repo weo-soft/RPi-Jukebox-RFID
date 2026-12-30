@@ -241,6 +241,31 @@ def _unlink(path):
         logger.warning("Could not remove %s: %s", path, error)
 
 
+def _album_state(tracks):
+    """Return the aggregated offline state for a list of track rows."""
+    if not tracks:
+        return 'none'
+    states = [track['state'] for track in tracks]
+    if 'downloading' in states:
+        return 'downloading'
+    if 'queued' in states:
+        return 'queued'
+    playable = [state for state in states if state in PLAYABLE_STATES]
+    if playable and len(playable) == len(states):
+        if 'stale' in states:
+            return 'stale'
+        return 'complete'
+    if playable:
+        return 'partial'
+    if 'stale' in states:
+        return 'stale'
+    if 'error' in states:
+        return 'error'
+    if 'orphaned' in states:
+        return 'orphaned'
+    return 'none'
+
+
 class JellyfinOffline:
     """Persistent offline download service of the Jellyfin backend."""
 
@@ -484,6 +509,138 @@ class JellyfinOffline:
                  if isinstance(policy, dict) else None)
         self._can_download = value if isinstance(value, bool) else None
         return self._can_download
+
+    # ------------------------------------------------------------------
+    # Store access used by playback and the stream proxy
+    # ------------------------------------------------------------------
+
+    def local_file(self, track_id):
+        """Return ``(path, content_type)`` for a locally held track, if any."""
+        with self._lock:
+            if not self._storage_available or self._store is None:
+                return None
+            store = self._store
+        return store.local_file(track_id)
+
+    def mark_local_error(self, track_id):
+        """Record that an offline file is no longer readable."""
+        with self._lock:
+            if not self._storage_available or self._store is None:
+                return
+            track = self._store.get_track(track_id)
+            if track is not None:
+                self._store.set_track_state(
+                    track_id, 'error', error='file_unreadable')
+
+    def get_track(self, track_id):
+        """Return the offline track row when the storage is usable."""
+        with self._lock:
+            if not self._storage_available or self._store is None:
+                return None
+            if not self._store.identity_ok:
+                return None
+            return self._store.get_track(track_id)
+
+    def get_album(self, album_id):
+        """Return the offline album row when the storage is usable."""
+        with self._lock:
+            if not self._storage_available or self._store is None:
+                return None
+            if not self._store.identity_ok:
+                return None
+            return self._store.get_album(album_id)
+
+    def list_albums(self):
+        """Return all offline albums when the storage is usable."""
+        with self._lock:
+            if not self._storage_available or self._store is None:
+                return []
+            if not self._store.identity_ok:
+                return []
+            return self._store.list_albums()
+
+    def list_tracks(self, album_id=None, states=None):
+        """Return offline tracks, optionally filtered, when usable."""
+        with self._lock:
+            if not self._storage_available or self._store is None:
+                return []
+            if not self._store.identity_ok:
+                return []
+            return self._store.list_tracks(album_id=album_id, states=states)
+
+    def album_state(self, album_id):
+        """Return the aggregated offline state of an album."""
+        tracks = self.list_tracks(album_id=album_id)
+        return _album_state(tracks)
+
+    def album_offline_fields(self, album_id, can_download=None):
+        """Return the additive offline fields of a library album."""
+        tracks = self.list_tracks(album_id=album_id)
+        used = 0
+        for track in tracks:
+            path = self._store._find_final_file(
+                track['track_id'], track['file_name']) if self._store else None
+            if path is not None and path.is_file():
+                try:
+                    used += path.stat().st_size
+                except OSError:
+                    continue
+        return {
+            'offline_state': _album_state(tracks),
+            'offline_bytes': used,
+            'can_download': (
+                self._can_download if can_download is None
+                else can_download),
+        }
+
+    def track_offline_fields(self, track_id, can_download=None):
+        """Return the additive offline fields of a library track."""
+        track = self.get_track(track_id)
+        if track is None:
+            return {
+                'offline_state': 'none',
+                'offline_bytes': 0,
+                'can_download': (
+                    self._can_download if can_download is None
+                    else can_download),
+            }
+        used = 0
+        path = self._store._find_final_file(
+            track_id, track['file_name']) if self._store else None
+        if path is not None and path.is_file():
+            try:
+                used = path.stat().st_size
+            except OSError:
+                used = 0
+        return {
+            'offline_state': track['state'],
+            'offline_bytes': used,
+            'can_download': (
+                self._can_download if can_download is None
+                else can_download),
+        }
+
+    def offline_album_metadata(self):
+        """Return the metadata of all offline albums."""
+        return [album['metadata'] for album in self.list_albums()]
+
+    def offline_track_metadata(self, album_id):
+        """Return playable track metadata of an offline album."""
+        tracks = self.list_tracks(album_id=album_id)
+        return [
+            track['metadata'] for track in tracks
+            if track['state'] in PLAYABLE_STATES
+            and self.local_file(track['track_id']) is not None]
+
+    def album_is_complete(self, album_id):
+        """Return whether every track of the album is locally playable."""
+        tracks = self.list_tracks(album_id=album_id)
+        if not tracks:
+            return False
+        return all(
+            track['state'] in PLAYABLE_STATES
+            and self.local_file(track['track_id']) is not None
+            for track in tracks)
 
     # ------------------------------------------------------------------
     # Storage target handling

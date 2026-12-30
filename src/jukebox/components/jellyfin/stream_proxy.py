@@ -9,6 +9,7 @@ current API token and streams the response back.
 import hashlib
 import hmac
 import logging
+import os
 import re
 import secrets
 import select
@@ -34,6 +35,7 @@ STREAM_CHUNK_SIZE = 64 * 1024
 STREAM_UPSTREAM_RETRY_WINDOW = 30.0
 STREAM_UPSTREAM_RETRY_DELAY = 1.0
 LEGACY_CLEANUP_RETRY_SECONDS = 5.0
+RANGE_PATTERN = re.compile(r'^\s*bytes=(\d*)-(\d*)\s*$')
 _FORWARDED_HEADERS = (
     'Content-Type', 'Content-Length', 'Content-Range', 'Accept-Ranges')
 
@@ -46,17 +48,43 @@ def legacy_stream_item_id(url):
     return match.group('item_id') if match else None
 
 
+def _range_values(range_header, size):
+    """Return ``(status, start, end)`` for a single byte range request."""
+    if not range_header:
+        return 200, 0, size - 1
+    match = RANGE_PATTERN.match(range_header)
+    if not match:
+        return 416, 0, 0
+    start_text, end_text = match.groups()
+    if not start_text and not end_text:
+        return 416, 0, 0
+    if not start_text:
+        suffix = int(end_text)
+        if suffix <= 0 or size == 0:
+            return 416, 0, 0
+        return 206, max(0, size - suffix), size - 1
+    start = int(start_text)
+    if start >= size:
+        return 416, 0, 0
+    end = int(end_text) if end_text else size - 1
+    if end < start:
+        return 416, 0, 0
+    return 206, start, min(end, size - 1)
+
+
 class JellyfinStreamProxy:
     """Threaded loopback HTTP server that streams signed Jellyfin items."""
 
     def __init__(self, api, *, bind_address='127.0.0.1', port=5557,
                  public_url='http://127.0.0.1:5557', secret_store=None,
+                 offline=None,
                  upstream_retry_window=STREAM_UPSTREAM_RETRY_WINDOW,
                  upstream_retry_delay=STREAM_UPSTREAM_RETRY_DELAY):
         self.api = api
         self.bind_address = bind_address
         self.port = int(port)
         self.public_url = public_url.rstrip('/')
+        self.offline = offline
         self._public_path = urlsplit(self.public_url).path.rstrip('/')
         self._secret_store = (
             secret_store if secret_store is not None
@@ -205,6 +233,10 @@ class _StreamProxyHandler(BaseHTTPRequestHandler):
         if item_id is None:
             self._send_empty(404)
             return
+        local = self._local_file(item_id)
+        if local is not None:
+            if self._serve_local(local, include_body):
+                return
         response = self._open_upstream(item_id)
         if response is None:
             if not self._client_disconnected():
@@ -214,6 +246,100 @@ class _StreamProxyHandler(BaseHTTPRequestHandler):
             self._send_upstream(response, include_body)
         finally:
             self._close_upstream(response)
+
+    def _local_file(self, item_id):
+        offline = getattr(self.server.proxy, 'offline', None)
+        if offline is None:
+            return None
+        try:
+            local = offline.local_file(item_id)
+        except Exception as error:
+            logger.warning(
+                "Could not resolve the offline copy of item '%s': %s",
+                item_id, error)
+            return None
+        if local is None:
+            return None
+        path, content_type = local
+        return path, content_type
+
+    def _mark_local_error(self, item_id):
+        offline = getattr(self.server.proxy, 'offline', None)
+        mark_error = getattr(offline, 'mark_local_error', None)
+        if callable(mark_error):
+            try:
+                mark_error(item_id)
+            except Exception:
+                logger.debug(
+                    "Could not mark item '%s' as an offline error", item_id)
+
+    def _serve_local(self, local, include_body):
+        item_id = self.server.proxy.item_id_from_url(self.path)
+        opened = self._open_local_handle(local, item_id)
+        if opened is None:
+            return False
+        handle, size = opened
+        status, start, end = _range_values(
+            self.headers.get('Range'), size)
+        content_type = local[1] or 'application/octet-stream'
+        if status == 416:
+            self._send_local_headers(
+                416, content_type, 0, f'bytes */{size}')
+            handle.close()
+            return True
+        length = end - start + 1
+        content_range = (
+            f'bytes {start}-{end}/{size}' if status == 206 else None)
+        self._send_local_headers(
+            status, content_type, length, content_range)
+        if not include_body:
+            handle.close()
+            return True
+        self._stream_local(handle, item_id, start, length)
+        return True
+
+    def _open_local_handle(self, local, item_id):
+        path, _content_type = local
+        try:
+            handle = open(path, 'rb')
+            size = os.fstat(handle.fileno()).st_size
+        except OSError as error:
+            logger.warning(
+                "Could not read the offline file of item '%s': %s",
+                item_id, error)
+            self._mark_local_error(item_id)
+            return None
+        return handle, size
+
+    def _send_local_headers(self, status, content_type, length,
+                            content_range=None):
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('Content-Length', str(length))
+        if content_range is not None:
+            self.send_header('Content-Range', content_range)
+        self.end_headers()
+
+    def _stream_local(self, handle, item_id, start, length):
+        try:
+            with handle:
+                handle.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = handle.read(min(STREAM_CHUNK_SIZE, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            logger.debug("Client closed the offline stream connection")
+        except OSError as error:
+            logger.warning(
+                "Reading the offline file of item '%s' failed: %s",
+                item_id, error)
+            self._mark_local_error(item_id)
 
     def _open_upstream(self, item_id):
         """Open the upstream response, retrying while the client waits.
