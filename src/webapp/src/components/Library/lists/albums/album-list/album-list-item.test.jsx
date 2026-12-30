@@ -46,7 +46,10 @@ const renderItem = (props = {}) => render(
 describe('AlbumListItem cover resolution', () => {
   beforeEach(() => {
     request.mockReset();
-    request.mockResolvedValue({ result: null, error: null });
+    request.mockResolvedValue({
+      result: { state: 'missing', url: null, retry_after: null },
+      error: null,
+    });
   });
 
   afterEach(() => {
@@ -54,7 +57,7 @@ describe('AlbumListItem cover resolution', () => {
     vi.useRealTimers();
   });
 
-  test('uses a provided cover_url without a getAlbumCoverArt round-trip', () => {
+  test('uses a provided cover_url without a getAlbumCover round-trip', () => {
     renderItem({ cover_url: '/cover-cache/jellyfin-album-1.jpg' });
 
     expect(screen.getByRole('img', { name: 'Cover' }))
@@ -62,11 +65,18 @@ describe('AlbumListItem cover resolution', () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  test('fetches a missing cover through getAlbumCoverArt', async () => {
-    request.mockResolvedValue({ result: 'jellyfin-album-1.jpg', error: null });
+  test('fetches a missing cover through getAlbumCover', async () => {
+    request.mockResolvedValue({
+      result: {
+        state: 'ready',
+        url: '/cover-cache/jellyfin-album-1.jpg',
+        retry_after: null,
+      },
+      error: null,
+    });
     renderItem();
 
-    expect(request).toHaveBeenCalledWith('getAlbumCoverArt', {
+    expect(request).toHaveBeenCalledWith('getAlbumCover', {
       albumartist: 'Artist One',
       album: 'Album One',
       content_uri: 'service:jellyfin:album:album-1',
@@ -78,38 +88,96 @@ describe('AlbumListItem cover resolution', () => {
     });
   });
 
-  test('re-checks a CACHE_PENDING cover until the cache file is ready', async () => {
-    vi.useFakeTimers();
-    let calls = 0;
-    request.mockImplementation(async (command) => {
-      if (command === 'getAlbumCoverArt') {
-        calls += 1;
-        return { result: calls === 1 ? 'CACHE_PENDING' : 'jellyfin-album-1.jpg', error: null };
-      }
-      return { result: null, error: null };
-    });
-    renderItem();
-
-    // First attempt reported CACHE_PENDING: the placeholder stays.
-    await act(async () => {});
-    expect(screen.getByRole('img', { name: 'Cover' })).not.toHaveAttribute(
-      'src', '/cover-cache/jellyfin-album-1.jpg');
-
-    // The re-check resolves the now-cached cover without a re-mount.
-    await act(async () => {
-      vi.advanceTimersByTime(1000);
-    });
-    expect(screen.getByRole('img', { name: 'Cover' }))
-      .toHaveAttribute('src', '/cover-cache/jellyfin-album-1.jpg');
-    expect(calls).toBe(2);
-  });
-
-  test('re-checks a Jellyfin pending cover (null result) once downloaded', async () => {
+  test('retries a pending cover after retry_after', async () => {
     vi.useFakeTimers();
     let calls = 0;
     request.mockImplementation(async () => {
       calls += 1;
-      return { result: calls === 1 ? null : 'jellyfin-album-1.jpg', error: null };
+      if (calls === 1) {
+        return {
+          result: { state: 'pending', url: null, retry_after: 1 },
+          error: null,
+        };
+      }
+      return {
+        result: {
+          state: 'ready',
+          url: '/cover-cache/jellyfin-album-1.jpg',
+          retry_after: null,
+        },
+        error: null,
+      };
+    });
+    renderItem();
+
+    await act(async () => {});
+    expect(screen.getByRole('img', { name: 'Cover' })).not.toHaveAttribute(
+      'src', '/cover-cache/jellyfin-album-1.jpg');
+
+    await act(async () => {
+      vi.advanceTimersByTime(999);
+    });
+    expect(calls).toBe(1);
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(calls).toBe(2);
+    expect(screen.getByRole('img', { name: 'Cover' }))
+      .toHaveAttribute('src', '/cover-cache/jellyfin-album-1.jpg');
+  });
+
+  test('waits at least one second for a shorter retry_after', async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    request.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          result: { state: 'pending', url: null, retry_after: 0.2 },
+          error: null,
+        };
+      }
+      return {
+        result: {
+          state: 'ready',
+          url: '/cover-cache/jellyfin-album-1.jpg',
+          retry_after: null,
+        },
+        error: null,
+      };
+    });
+    renderItem();
+
+    await act(async () => {});
+    await act(async () => {
+      vi.advanceTimersByTime(999);
+    });
+    expect(calls).toBe(1);
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(calls).toBe(2);
+  });
+
+  test('retries error results with exponential backoff', async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    request.mockImplementation(async () => {
+      calls += 1;
+      if (calls <= 2) {
+        return {
+          result: { state: 'error', url: null, retry_after: null },
+          error: null,
+        };
+      }
+      return {
+        result: {
+          state: 'ready',
+          url: '/cover-cache/jellyfin-album-1.jpg',
+          retry_after: null,
+        },
+        error: null,
+      };
     });
     renderItem();
 
@@ -117,28 +185,55 @@ describe('AlbumListItem cover resolution', () => {
     await act(async () => {
       vi.advanceTimersByTime(1000);
     });
-    expect(screen.getByRole('img', { name: 'Cover' }))
-      .toHaveAttribute('src', '/cover-cache/jellyfin-album-1.jpg');
     expect(calls).toBe(2);
+    await act(async () => {
+      vi.advanceTimersByTime(1999);
+    });
+    expect(calls).toBe(2);
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(calls).toBe(3);
   });
 
-  test('stops re-checking after the retry limit', async () => {
+  test('shows the placeholder and stops after a missing result', async () => {
     vi.useFakeTimers();
-    request.mockResolvedValue({ result: 'CACHE_PENDING', error: null });
     renderItem();
 
     await act(async () => {});
-    // Attempts are scheduled at +1s, +2s and +3s -> four calls in total.
-    for (const delay of [1000, 2000, 3000]) {
-      await act(async () => {
-        vi.advanceTimersByTime(delay);
-      });
-    }
-    expect(request).toHaveBeenCalledTimes(4);
+    expect(request).toHaveBeenCalledTimes(1);
     await act(async () => {
-      vi.advanceTimersByTime(10000);
+      vi.advanceTimersByTime(60000);
     });
-    expect(request).toHaveBeenCalledTimes(4);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('img', { name: 'Cover' })).not.toHaveAttribute(
+      'src', '/cover-cache/jellyfin-album-1.jpg');
+  });
+
+  test('stops polling when the item is unmounted', async () => {
+    vi.useFakeTimers();
+    request.mockResolvedValue({
+      result: { state: 'pending', url: null, retry_after: 1 },
+      error: null,
+    });
+    const { unmount } = renderItem();
+
+    await act(async () => {});
+    unmount();
+    await act(async () => {
+      vi.advanceTimersByTime(60000);
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  test('does not request covers when they are disabled', () => {
+    render(
+      <AppSettingsContext.Provider value={{ settings: { show_covers: false } }}>
+        <AlbumListItem {...jellyfinAlbum} />
+      </AppSettingsContext.Provider>,
+    );
+
+    expect(request).not.toHaveBeenCalled();
   });
 });
 

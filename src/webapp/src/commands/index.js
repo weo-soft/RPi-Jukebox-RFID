@@ -1,13 +1,13 @@
 const commands = {
-  getSingleCoverArt: {
+  getTrackCover: {
     _package: 'player',
     plugin: 'ctrl',
-    method: 'get_single_coverart',
+    method: 'get_track_cover',
   },
-  getAlbumCoverArt: {
+  getAlbumCover: {
     _package: 'player',
     plugin: 'ctrl',
-    method: 'get_album_coverart',
+    method: 'get_album_cover',
   },
   directoryTreeOfAudiofolder: {
     _package: 'player',

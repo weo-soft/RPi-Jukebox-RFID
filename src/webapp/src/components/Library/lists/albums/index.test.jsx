@@ -76,7 +76,9 @@ describe('Jellyfin album library view', () => {
   test('fetches the album catalog with the jellyfin provider and album content type', async () => {
     renderAlbums();
 
-    expect(await screen.findByText('Album One')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('Album One')).toBeInTheDocument();
+    });
     expect(request).toHaveBeenCalledWith('libraryItems', {
       provider: 'jellyfin',
       content_types: ['album'],
@@ -86,17 +88,19 @@ describe('Jellyfin album library view', () => {
   test('renders Jellyfin album titles and artists from the catalog', async () => {
     renderAlbums();
 
-    expect(await screen.findByText('Album One')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('Album One')).toBeInTheDocument();
+    });
     expect(screen.getByText('Album Two')).toBeInTheDocument();
     expect(screen.getByText('Artist One')).toBeInTheDocument();
     expect(screen.getByText('Artist Two')).toBeInTheDocument();
   });
 
-  test('requests cover art through the jellyfin provider', async () => {
+  test('requests cover art through the getAlbumCover command', async () => {
     renderAlbums();
 
     await screen.findByText('Album One');
-    expect(request).toHaveBeenCalledWith('getAlbumCoverArt', {
+    expect(request).toHaveBeenCalledWith('getAlbumCover', {
       albumartist: 'Artist One',
       album: 'Album One',
       content_uri: 'service:jellyfin:album:album-1',

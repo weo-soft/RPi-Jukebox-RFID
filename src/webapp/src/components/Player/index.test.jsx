@@ -6,7 +6,7 @@ import {
   test,
   vi,
 } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 
 import AppSettingsContext from '../../context/appsettings/context';
 import PlayerContext from '../../context/player/context';
@@ -38,6 +38,12 @@ const renderPlayer = (playerstatus) => render(
   </AppSettingsContext.Provider>,
 );
 
+const readyCover = {
+  state: 'ready',
+  url: '/cover-cache/jellyfin-track-1.jpg',
+  retry_after: null,
+};
+
 describe('Player with a Jellyfin status', () => {
   beforeEach(() => {
     request.mockReset();
@@ -46,9 +52,10 @@ describe('Player with a Jellyfin status', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+    vi.useRealTimers();
   });
 
-  test('uses the prefixed cover_url verbatim without a getSingleCoverArt round-trip', async () => {
+  test('uses the prefixed cover_url verbatim without a getTrackCover round-trip', async () => {
     renderPlayer({
       provider: 'jellyfin',
       file: 'service:jellyfin:track:track-1',
@@ -57,26 +64,18 @@ describe('Player with a Jellyfin status', () => {
 
     const cover = await screen.findByRole('img', { name: 'player.cover.title' });
     expect(cover).toHaveAttribute('src', '/cover-cache/jellyfin-track-1.jpg');
-    expect(request).not.toHaveBeenCalledWith(
-      'getSingleCoverArt',
-      expect.anything(),
-    );
+    expect(request).not.toHaveBeenCalled();
   });
 
-  test('fetches the cover through getSingleCoverArt and prefixes the returned filename', async () => {
-    request.mockImplementation(async (command) => {
-      if (command === 'getSingleCoverArt') {
-        return { result: 'jellyfin-track-1.jpg', error: null };
-      }
-      return { result: null, error: null };
-    });
+  test('fetches the cover through getTrackCover and uses the returned URL', async () => {
+    request.mockResolvedValue({ result: readyCover, error: null });
     renderPlayer({
       provider: 'jellyfin',
       file: 'service:jellyfin:track:track-1',
       cover_url: null,
     });
 
-    expect(request).toHaveBeenCalledWith('getSingleCoverArt', {
+    expect(request).toHaveBeenCalledWith('getTrackCover', {
       song_url: 'service:jellyfin:track:track-1',
       provider: 'jellyfin',
     });
@@ -84,5 +83,59 @@ describe('Player with a Jellyfin status', () => {
       expect(screen.getByRole('img', { name: 'player.cover.title' }))
         .toHaveAttribute('src', '/cover-cache/jellyfin-track-1.jpg');
     });
+  });
+
+  test('keeps the skeleton while a pending cover is retried', async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    request.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          result: { state: 'pending', url: null, retry_after: 1 },
+          error: null,
+        };
+      }
+      return { result: readyCover, error: null };
+    });
+    renderPlayer({
+      provider: 'jellyfin',
+      file: 'service:jellyfin:track:track-1',
+      cover_url: null,
+    });
+
+    await act(async () => {});
+    expect(screen.getByTestId('cover-skeleton')).toBeInTheDocument();
+    await act(async () => {
+      vi.advanceTimersByTime(999);
+    });
+    expect(calls).toBe(1);
+    expect(screen.getByTestId('cover-skeleton')).toBeInTheDocument();
+
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(calls).toBe(2);
+    expect(screen.queryByTestId('cover-skeleton')).not.toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'player.cover.title' }))
+      .toHaveAttribute('src', '/cover-cache/jellyfin-track-1.jpg');
+  });
+
+  test('shows the placeholder after a missing cover', async () => {
+    request.mockResolvedValue({
+      result: { state: 'missing', url: null, retry_after: null },
+      error: null,
+    });
+    renderPlayer({
+      provider: 'jellyfin',
+      file: 'service:jellyfin:track:track-1',
+      cover_url: null,
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('cover-skeleton')).not.toBeInTheDocument();
+    });
+    expect(screen.queryByRole('img', { name: 'player.cover.title' }))
+      .not.toBeInTheDocument();
   });
 });

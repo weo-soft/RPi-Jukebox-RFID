@@ -1,4 +1,4 @@
-import { forwardRef, useContext, useEffect, useState } from 'react';
+import { forwardRef, useContext } from 'react';
 import {
   Link,
   useLocation,
@@ -26,14 +26,7 @@ import {
 } from '../../list-layout';
 
 import AppSettingsContext from '../../../../../context/appsettings/context';
-import request from '../../../../../utils/request';
-
-// The backend resolves covers asynchronously (MPD extracts embedded art,
-// Jellyfin downloads it from the server). A pending result is re-checked a
-// few times so the cover appears as soon as the file is cached, without
-// requiring a view switch to re-mount the item.
-const COVER_RETRY_ATTEMPTS = 4;
-const COVER_RETRY_DELAY_MS = 1000;
+import useCoverArt from '../../../../../hooks/useCoverArt';
 
 /*
  * One album as a row: a link into the album or one entry of a multiple choice.
@@ -57,7 +50,6 @@ const AlbumListItem = ({
 }) => {
   const { t } = useTranslation();
   const { search: urlSearch } = useLocation();
-  const [coverImage, setCoverImage] = useState(cover_url || noCover);
 
   const {
     settings,
@@ -67,45 +59,13 @@ const AlbumListItem = ({
     show_covers,
   } = settings;
 
-  useEffect(() => {
-    let cancelled = false;
-
-    const getCoverArt = async (attempt = 1) => {
-      const { result } = await request('getAlbumCoverArt', {
-        albumartist,
-        album,
-        content_uri,
-        provider,
-      });
-      if (cancelled) return;
-      if (result && result !== 'CACHE_PENDING') {
-        setCoverImage(result.startsWith('http') ? result : `/cover-cache/${result}`);
-      }
-      else if (result === 'CACHE_PENDING' || result === null || result === undefined) {
-        // The backend is still extracting/downloading the cover (MPD:
-        // CACHE_PENDING, Jellyfin: null). Re-check a few times so the cover
-        // appears as soon as the cache file is written, without requiring a
-        // view switch to re-mount the item.
-        if (attempt < COVER_RETRY_ATTEMPTS) {
-          setTimeout(
-            () => getCoverArt(attempt + 1),
-            COVER_RETRY_DELAY_MS * attempt,
-          );
-        }
-      }
-    };
-
-    setCoverImage(cover_url || noCover);
-    if (cover_url) {
-      setCoverImage(cover_url);
-    }
-    else if (albumartist && album && show_covers) {
-      getCoverArt();
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [albumartist, album, content_uri, cover_url, provider, show_covers]);
+  const { cover } = useCoverArt({
+    command: 'getAlbumCover',
+    args: { albumartist, album, content_uri, provider },
+    enabled: show_covers && Boolean(albumartist && album),
+    initialUrl: cover_url,
+  });
+  const coverImage = cover || noCover;
 
   const AlbumLink = forwardRef((props, ref) => {
     const artist = encodeURIComponent(albumartist || t('library.albums.unknown-artist'));

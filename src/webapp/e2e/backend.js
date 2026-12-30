@@ -19,6 +19,12 @@ const usbStorageStatus = {
   configuration_mismatch: false,
 };
 
+const testCover = {
+  state: 'ready',
+  url: '/cover-cache/test-cover.png',
+  retry_after: null,
+};
+
 export const rpcResults = {
   get_app_settings: { show_covers: false },
   get_button_settings: {
@@ -74,7 +80,8 @@ export const rpcResults = {
   },
   get_volume: 42,
   get_status: usbStorageStatus,
-  get_single_coverart: 'test-cover.png',
+  get_album_cover: testCover,
+  get_track_cover: testCover,
   list_albums: [
     { albumartist: 'Daft Punk', album: ['Discovery', 'Random Access Memories'] },
     { albumartist: 'Massive Attack', album: 'Mezzanine' },
@@ -265,7 +272,7 @@ export async function mockBackend(
       await rpcGate;
     }
 
-    if (coverGate && (payload.method || payload.plugin) === 'get_single_coverart') {
+    if (coverGate && ['get_album_cover', 'get_track_cover'].includes(payload.method)) {
       await coverGate;
     }
 

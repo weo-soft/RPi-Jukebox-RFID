@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from 'react';
+import { useContext } from 'react';
 
 import Box from '@mui/material/Box';
 import { useTheme } from '@mui/material/styles';
@@ -10,9 +10,9 @@ import SeekBar from './seekbar';
 import Volume from './volume';
 
 import AppSettingsContext from '../../context/appsettings/context';
+import useCoverArt from '../../hooks/useCoverArt';
 import { useNavigationVisibility } from '../../context/navigation';
 import PlayerContext from '../../context/player/context';
-import request from '../../utils/request';
 
 const BACKDROP_GRADIENT =
   'linear-gradient(to bottom, rgba(18, 18, 18, 0.5), rgba(18, 18, 18, 1))';
@@ -24,52 +24,21 @@ const Player = () => {
   const { cover_url, file, provider } = playerstatus || {};
   const hasSong = Boolean(playerstatus?.songid);
 
-  const [coverImage, setCoverImage] = useState(undefined);
-  const [isCoverLoading, setIsCoverLoading] = useState(false);
-  const [backgroundImage, setBackgroundImage] = useState('none');
-
   const {
     settings,
   } = useContext(AppSettingsContext);
 
   const { show_covers } = settings;
-
-  useEffect(() => {
-    let isCurrent = true;
-
-    const getCoverArt = async () => {
-      const { result } = await request('getSingleCoverArt', {
-        song_url: file,
-        provider,
-      });
-      if (!isCurrent) return;
-      if (result) {
-        const cover = result.startsWith('http') ? result : `/cover-cache/${result}`;
-        setCoverImage(cover);
-        setBackgroundImage(`${BACKDROP_GRADIENT}, url(${cover})`);
-      }
-      setIsCoverLoading(false);
-    };
-
-    setCoverImage(undefined);
-    setBackgroundImage('none');
-    if (cover_url && show_covers) {
-      setCoverImage(cover_url);
-      setBackgroundImage(`${BACKDROP_GRADIENT}, url(${cover_url})`);
-      setIsCoverLoading(false);
-    }
-    else if (file && show_covers) {
-      setIsCoverLoading(true);
-      getCoverArt();
-    }
-    else {
-      setIsCoverLoading(false);
-    }
-
-    return () => {
-      isCurrent = false;
-    };
-  }, [cover_url, file, provider, show_covers]);
+  const { cover: coverImage, state: coverState } = useCoverArt({
+    command: 'getTrackCover',
+    args: { song_url: file, provider },
+    enabled: show_covers && Boolean(file),
+    initialUrl: cover_url,
+  });
+  const isCoverLoading = coverState === 'loading';
+  const backgroundImage = coverImage
+    ? `${BACKDROP_GRADIENT}, url(${coverImage})`
+    : 'none';
 
   return (
     <Box
