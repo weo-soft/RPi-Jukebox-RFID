@@ -131,7 +131,8 @@ for (const route of routes) {
 // settings for the navigation, the simple mode, the history guard, the
 // library page size, the collapsed MCP23017 button setup and the collapsed
 // display controls and USB storage are part of that length.
-const MAX_SETTINGS_FILLS = 4.4;
+// The collapsed Jellyfin offline section follows the same pattern.
+const MAX_SETTINGS_FILLS = 4.45;
 
 test('settings route keeps its length within its bound', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'kiosk');

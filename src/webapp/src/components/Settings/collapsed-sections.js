@@ -9,6 +9,7 @@ export const DEFAULT_COLLAPSED_SECTIONS = [
   'mcp23017',
   'spotify',
   'jellyfin',
+  'jellyfin-offline',
   'usb-storage',
   'system-controls',
   'second-swipe',
