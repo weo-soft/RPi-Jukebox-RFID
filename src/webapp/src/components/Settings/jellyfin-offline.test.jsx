@@ -87,6 +87,8 @@ describe('Jellyfin offline settings section', () => {
   let statusResponse;
 
   beforeEach(() => {
+    window.localStorage.setItem(
+      'settingsCollapsedSections', JSON.stringify([]));
     statusResponse = { ...status };
     request.mockReset();
     request.mockImplementation(async (command, payload) => {
