@@ -167,3 +167,24 @@ _jukebox_core_migrate_settings
     arguments = args_file.read_text().splitlines()
     assert arguments[0].endswith('installation/helpers/jukebox_config.py')
     assert arguments[1:] == ['--config', str(settings_path / 'jukebox.yaml')]
+
+
+def test_jellyfin_setup_creates_offline_directories(tmp_path):
+    shared = tmp_path / 'shared'
+    code = """
+SHARED_PATH="${SHARED_PATH}"
+_jellyfin_prepare_directories
+"""
+    result = run(
+        'setup_jellyfin.sh', code, tmp_path,
+        env={'SHARED_PATH': str(shared)})
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    for relative in (
+            'media',
+            'media/jellyfin',
+            'media/jellyfin/files',
+            'media/jellyfin/partial'):
+        path = shared / relative
+        assert path.is_dir(), relative
+        assert path.stat().st_mode & 0o777 == 0o700, relative
