@@ -58,6 +58,12 @@ Folder playback, folder browsing, local library updates, and cover-cache
 flushing route to the default backend. Transport controls such as pause, next,
 seek, and volume continue to target the active backend.
 
+`update(path=None)` and `update_wait(path=None)` accept an optional path
+relative to the MPD music directory. The path is normalized and must stay
+inside that directory; without a path the complete library is updated. The
+USB storage manager uses this for targeted updates after a mount change and
+falls back to a full update when the backend does not accept a path.
+
 `play` optionally takes a position in the backend's current playlist:
 
 ```python
