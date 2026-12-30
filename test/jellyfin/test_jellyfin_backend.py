@@ -2356,6 +2356,13 @@ def test_configure_jellyfin_starts_and_stops_the_stream_proxy(
     assert proxy.stopped is True
 
 
+def test_backend_exposes_its_stream_proxy():
+    proxy = object()
+    backend = make_backend(stream_proxy=proxy)
+
+    assert backend.stream_proxy is proxy
+
+
 def test_configure_jellyfin_disables_backend_when_proxy_start_fails(
         tmp_path, monkeypatch):
     class FailingStreamProxy(FakeStreamProxy):

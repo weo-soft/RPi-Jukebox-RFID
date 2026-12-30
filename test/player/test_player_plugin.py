@@ -61,6 +61,28 @@ def test_player_entrypoint_cleans_the_queue_without_jellyfin(monkeypatch):
     cleanup.assert_called_once_with(None)
 
 
+def test_player_entrypoint_passes_the_jellyfin_stream_proxy_to_cleanup(
+        monkeypatch):
+    monkeypatch.setattr(plugs, 'ALLOW_DIRECT_IMPORTS', True)
+    sys.modules.pop('components.player.plugin', None)
+    module = importlib.import_module('components.player.plugin')
+    cleanup = Mock()
+    backend = Mock(stream_proxy=sentinel.stream_proxy)
+    monkeypatch.setattr(module, 'player_ctrl', None)
+    monkeypatch.setattr(module, 'usb_storage', None)
+    monkeypatch.setattr(
+        module, 'initialize_mpd_player', Mock(return_value=Mock()))
+    monkeypatch.setattr(module, 'configure_spotify', Mock())
+    monkeypatch.setattr(
+        module, 'configure_jellyfin', Mock(return_value=backend))
+    monkeypatch.setattr(module, 'configure_usb_storage', Mock())
+    monkeypatch.setattr(module, 'start_legacy_queue_cleanup', cleanup)
+
+    module.initialize()
+
+    cleanup.assert_called_once_with(sentinel.stream_proxy)
+
+
 def test_player_entrypoint_cleans_the_queue_when_spotify_setup_fails(
         monkeypatch):
     monkeypatch.setattr(plugs, 'ALLOW_DIRECT_IMPORTS', True)

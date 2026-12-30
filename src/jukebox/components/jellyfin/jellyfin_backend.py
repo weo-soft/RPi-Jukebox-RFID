@@ -146,6 +146,11 @@ class JellyfinBackend:
     # Lifecycle
     # ------------------------------------------------------------------
 
+    @property
+    def stream_proxy(self):
+        """Return the stream proxy used by this backend, if any."""
+        return self._stream_proxy
+
     def exit(self):
         """Stop the stream proxy, the status poller and the HTTP session."""
         if self._stream_proxy is not None:
