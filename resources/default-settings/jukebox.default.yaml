@@ -95,6 +95,11 @@ playermpd:
   stopped_prev_action: prev
   # Must be one of: 'none', 'next', 'rewind':
   stopped_next_action: next
+usb_storage:
+  status_file: /run/phoniebox-usb-storage.json
+  socket_path: /run/phoniebox-usb-storage.sock
+  poll_interval_seconds: 2
+  debounce_seconds: 2
 players:
   spotify:
     # Requires Premium, a user-owned Spotify developer app, and a personal Spotify Soloist API key.
