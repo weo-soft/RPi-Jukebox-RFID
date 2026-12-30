@@ -56,6 +56,14 @@ class CoverResult:
     url: str = None
     retry_after: float = None
 
+    def as_dict(self):
+        """Return the result as the dictionary used by the cover RPCs."""
+        return {
+            'state': self.state,
+            'url': self.url,
+            'retry_after': self.retry_after,
+        }
+
 
 def get_cover_cache():
     """Return the process-wide cover cache, or None before initialization."""

@@ -13,12 +13,19 @@ logger = logging.getLogger('jb.player')
 class PlayerCoordinator:
     """Provider-neutral facade for playback and content backends."""
 
-    def __init__(self, play_card_callbacks: Optional[PlayContentCallbacks] = None):
+    def __init__(self, play_card_callbacks: Optional[PlayContentCallbacks] = None,
+                 cover_cache=None):
         self._backends: Dict[str, Any] = {}
         self._default_backend_name: Optional[str] = None
         self._active_backend_name: Optional[str] = None
         self._lock = threading.RLock()
         self._play_card_callbacks = play_card_callbacks
+        self._cover_cache = cover_cache
+
+    @property
+    def cover_cache(self):
+        """Return the shared cover cache passed to this coordinator."""
+        return self._cover_cache
 
     def register_backend(self, name: str, backend: Any, make_active: bool = False) -> None:
         """Register a backend, selecting the first registered backend by default."""
@@ -290,8 +297,10 @@ class PlayerCoordinator:
         return self._call_named(backend_name, 'get_album_coverart', *args)
 
     @plugs.tag
-    def flush_coverart_cache(self):
-        return self._call_default('flush_coverart_cache')
+    def flush_coverart_cache(self, provider=None):
+        if self._cover_cache is None:
+            raise RuntimeError('Cover cache is not initialized')
+        self._cover_cache.flush(provider)
 
     @plugs.tag
     def get_folder_content(self, folder: str, provider=None):
@@ -405,7 +414,11 @@ class PlayerCoordinator:
 
     def exit(self):
         with self._lock:
-            return [
-                self._call_backend(backend, 'exit')
-                for backend in reversed(list(self._backends.values()))
-            ]
+            try:
+                return [
+                    self._call_backend(backend, 'exit')
+                    for backend in reversed(list(self._backends.values()))
+                ]
+            finally:
+                if self._cover_cache is not None:
+                    self._cover_cache.close()

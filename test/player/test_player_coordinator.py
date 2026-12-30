@@ -73,7 +73,6 @@ def test_rejects_invalid_backend_registrations():
         ('resume', (), ()),
         ('get_single_coverart', ('album/song.mp3',), ('album/song.mp3',)),
         ('get_album_coverart', ('Artist', 'Album'), ('Artist', 'Album')),
-        ('flush_coverart_cache', (), ()),
         ('get_folder_content', ('album',), ('album',)),
         ('play_folder', ('album',), ('album', False)),
         ('play_folder', ('album', True), ('album', True)),
@@ -112,6 +111,33 @@ def test_play_forwards_the_first_playlist_position():
     coordinator.play(0)
 
     backend_play.assert_called_once_with(0)
+
+
+def test_flush_coverart_cache_uses_the_shared_cache():
+    cover_cache = Mock()
+    coordinator = PlayerCoordinator(cover_cache=cover_cache)
+    coordinator.register_backend('mpd', backend_with())
+
+    assert coordinator.flush_coverart_cache() is None
+    cover_cache.flush.assert_called_once_with(None)
+
+
+def test_flush_coverart_cache_can_flush_one_provider():
+    cover_cache = Mock()
+    coordinator = PlayerCoordinator(cover_cache=cover_cache)
+    coordinator.register_backend('mpd', backend_with())
+
+    coordinator.flush_coverart_cache('jellyfin')
+
+    cover_cache.flush.assert_called_once_with('jellyfin')
+
+
+def test_flush_coverart_cache_requires_an_initialized_cache():
+    coordinator = PlayerCoordinator()
+    coordinator.register_backend('mpd', backend_with())
+
+    with pytest.raises(RuntimeError, match='Cover cache'):
+        coordinator.flush_coverart_cache()
 
 
 def test_switch_stops_old_backend_before_new_content_starts():
@@ -515,8 +541,10 @@ def test_existing_rpc_aliases_still_target_player_ctrl():
 def test_exit_closes_all_backends_in_reverse_registration_order():
     first = backend_with(exit=Mock(return_value=sentinel.first))
     second = backend_with(exit=Mock(return_value=sentinel.second))
-    coordinator = PlayerCoordinator()
+    cover_cache = Mock()
+    coordinator = PlayerCoordinator(cover_cache=cover_cache)
     coordinator.register_backend('first', first)
     coordinator.register_backend('second', second)
 
     assert coordinator.exit() == [sentinel.second, sentinel.first]
+    cover_cache.close.assert_called_once_with()

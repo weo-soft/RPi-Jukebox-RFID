@@ -83,12 +83,14 @@ sudo -u mpd speaker-test -t wav -c 2
 
 import os
 import posixpath
+import base64
 import mpd
 import threading
 import logging
 import time
 import functools
 from pathlib import Path
+import mutagen
 import components.player
 import jukebox.cfghandler
 import jukebox.utils as utils
@@ -98,7 +100,10 @@ import jukebox.publishing as publishing
 import jukebox.playlistgenerator as playlistgenerator
 
 from jukebox.NvManager import nv_manager
-from .coverart_cache_manager import CoverartCacheManager
+from jukebox.covercache import CoverImage, CoverNotFound, CoverResult
+from mutagen.flac import Picture
+from mutagen.id3 import APIC, ID3
+from mutagen.mp4 import MP4Cover
 
 
 def _normalize_update_path(path):
@@ -111,6 +116,141 @@ def _normalize_update_path(path):
     if normalized in ('.', '..') or normalized.startswith('../'):
         raise ValueError('Update path must stay inside the music directory')
     return normalized
+
+
+IMAGE_CONTENT_TYPES = {
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+}
+LEGACY_COVER_PENDING = 'CACHE_PENDING'
+
+
+def _image_content_type(path):
+    return IMAGE_CONTENT_TYPES.get(path.suffix.lower())
+
+
+def _folder_cover_candidates(directory):
+    candidates = []
+    for pattern in ('Cover.*', 'cover.*'):
+        for path in sorted(directory.glob(pattern)):
+            if path in candidates or _image_content_type(path) is None:
+                continue
+            if path.is_file():
+                candidates.append(path)
+    return candidates
+
+
+def _cover_image_from_id3(tags):
+    if tags is None:
+        return None
+    for frame in tags.values():
+        if isinstance(frame, APIC) and frame.data:
+            return CoverImage(bytes(frame.data), frame.mime or '')
+    return None
+
+
+def _cover_image_from_tags(tags):
+    image = _cover_image_from_id3(tags)
+    if image is not None or not tags:
+        return image
+    try:
+        covers = tags.get('covr')
+    except (AttributeError, KeyError, TypeError):
+        covers = None
+    for cover in covers or []:
+        data = bytes(cover)
+        if not data:
+            continue
+        content_type = (
+            'image/png'
+            if getattr(cover, 'imageformat', None) == MP4Cover.FORMAT_PNG
+            else 'image/jpeg')
+        return CoverImage(data, content_type)
+    try:
+        blocks = tags.get('metadata_block_picture')
+    except (AttributeError, KeyError, TypeError):
+        blocks = None
+    for block in blocks or []:
+        try:
+            picture = Picture(base64.b64decode(block))
+        except Exception:
+            continue
+        if picture.data:
+            return CoverImage(bytes(picture.data), picture.mime or '')
+    return None
+
+
+def _cover_image_from_mutagen_file(audio):
+    if audio is None:
+        return None
+    for picture in getattr(audio, 'pictures', None) or []:
+        data = getattr(picture, 'data', None)
+        if data:
+            return CoverImage(
+                bytes(data), getattr(picture, 'mime', '') or '')
+    return _cover_image_from_tags(getattr(audio, 'tags', None))
+
+
+def _embedded_cover_image(audio_path):
+    try:
+        audio = mutagen.File(str(audio_path))
+    except Exception:
+        audio = None
+    image = _cover_image_from_mutagen_file(audio)
+    if image is not None:
+        return image
+    try:
+        tags = ID3(str(audio_path))
+    except Exception:
+        return None
+    return _cover_image_from_id3(tags)
+
+
+def _folder_cover_image(directory):
+    for path in _folder_cover_candidates(directory):
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        if data:
+            return CoverImage(data, _image_content_type(path) or '')
+    return None
+
+
+def _fetch_local_cover(audio_path):
+    image = _embedded_cover_image(audio_path)
+    if image is None:
+        image = _folder_cover_image(audio_path.parent)
+    if image is None:
+        raise CoverNotFound('No embedded or folder cover art')
+    return image
+
+
+def _track_cover_version(audio_path):
+    try:
+        audio_stat = audio_path.stat()
+    except OSError:
+        return None
+    parts = [f'{audio_stat.st_mtime_ns}:{audio_stat.st_size}']
+    for path in _folder_cover_candidates(audio_path.parent):
+        try:
+            cover_stat = path.stat()
+        except OSError:
+            continue
+        parts.append(
+            f'{path.name}:{cover_stat.st_mtime_ns}:{cover_stat.st_size}')
+    return '|'.join(parts)
+
+
+def _legacy_cover_name(result):
+    if result.state == 'ready' and result.url:
+        return result.url.rsplit('/', 1)[-1]
+    if result.state == 'missing':
+        return ''
+    return LEGACY_COVER_PENDING
 
 
 logger = logging.getLogger('jb.PlayerMPD')
@@ -154,7 +294,8 @@ class MpdLock:
 class PlayerMPD:
     """Interface to MPD Music Player Daemon"""
 
-    def __init__(self):
+    def __init__(self, cover_cache=None):
+        self._cover_cache = cover_cache
         self.nvm = nv_manager()
         self.mpd_host = cfg.getn('playermpd', 'host')
         self.music_player_status = self.nvm.load(cfg.getn('playermpd', 'status_file'))
@@ -194,7 +335,6 @@ class PlayerMPD:
                                                           logger)
 
         self.mpd_client = mpd.MPDClient()
-        self.coverart_cache_manager = CoverartCacheManager()
 
         # The timeout refer to the low-level socket time-out
         # If these are too short and the response is not fast enough (due to the PI being busy),
@@ -601,26 +741,65 @@ class PlayerMPD:
         logger.debug('Calling second swipe action')
         self.second_swipe_action()
 
+    def _music_library_root(self):
+        library_path = components.player.get_music_library_path()
+        if not library_path:
+            return None
+        return Path(os.path.expanduser(library_path))
+
+    def _relative_audio_path(self, song_url):
+        if not isinstance(song_url, str) or not song_url:
+            return None
+        path = song_url
+        root = self._music_library_root()
+        if root is not None:
+            prefix = str(root).rstrip('/') + '/'
+            if path.startswith(prefix):
+                path = path[len(prefix):]
+        path = posixpath.normpath(path)
+        if (path in ('.', '..') or path.startswith('/')
+                or path.startswith('../')):
+            return None
+        return path
+
+    def _track_cover_result(self, song_url):
+        relative_path = self._relative_audio_path(song_url)
+        if relative_path is None or self._cover_cache is None:
+            return CoverResult('missing')
+        root = self._music_library_root()
+        if root is None:
+            return CoverResult('missing')
+        audio_path = root / relative_path
+        version = _track_cover_version(audio_path)
+        if version is None:
+            return CoverResult('missing')
+        return self._cover_cache.resolve(
+            'mpd', f'mpd:track:{relative_path}', version,
+            lambda: _fetch_local_cover(audio_path))
+
+    @plugs.tag
+    def get_track_cover(self, song_url, provider=None):
+        return self._track_cover_result(song_url).as_dict()
+
+    @plugs.tag
+    def get_album_cover(self, albumartist, album, content_uri=None,
+                        provider=None):
+        song_list = self.list_songs_by_artist_and_album(albumartist, album)
+        if not song_list:
+            return CoverResult('missing').as_dict()
+        return self._track_cover_result(song_list[0].get('file')).as_dict()
+
     @plugs.tag
     def get_single_coverart(self, song_url):
-        mp3_file_path = Path(components.player.get_music_library_path(), song_url).expanduser()
-        cache_filename = self.coverart_cache_manager.get_cache_filename(mp3_file_path)
-
-        return cache_filename
+        return _legacy_cover_name(self._track_cover_result(song_url))
 
     @plugs.tag
     def get_album_coverart(self, albumartist: str, album: str):
         song_list = self.list_songs_by_artist_and_album(albumartist, album)
-
-        return self.get_single_coverart(song_list[0]['file'])
-
-    @plugs.tag
-    def flush_coverart_cache(self):
-        """
-        Deletes the Cover Art Cache
-        """
-
-        return self.coverart_cache_manager.flush_cache()
+        if not song_list:
+            return ''
+        return _legacy_cover_name(
+            self._track_cover_result(song_list[0].get('file')))
 
     @plugs.tag
     def get_folder_content(self, folder: str):
