@@ -37,6 +37,7 @@ ENABLE_MCP23017=${ENABLE_MCP23017:-"false"}
 MCP23017_ADDRESS=${MCP23017_ADDRESS:-"0x20"}
 MCP23017_I2C_BUS=${MCP23017_I2C_BUS:-"1"}
 ENABLE_SAMBA=${ENABLE_SAMBA:-"false"}
+ENABLE_USB_STORAGE=${ENABLE_USB_STORAGE:-"true"}
 # Jellyfin: enabled together with the server/credentials below; the values are
 # consumed by setup_jellyfin.sh.
 ENABLE_JELLYFIN=${ENABLE_JELLYFIN:-"false"}

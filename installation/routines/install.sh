@@ -12,6 +12,7 @@ install() {
   setup_jukebox_core
   setup_mcp23017
   setup_mpd
+  setup_usb_storage
   setup_spotify
   setup_samba
   setup_jellyfin
