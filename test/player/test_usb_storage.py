@@ -1,5 +1,7 @@
 import json
+import importlib
 import socket
+import sys
 import threading
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -11,6 +13,7 @@ from components.player import usb_storage as manager_module
 from components.player.backends.mpd import PlayerMPD
 from components.player.coordinator import PlayerCoordinator
 from components.player.usb_storage import UsbStorageManager, send_socket_request
+import jukebox.plugs as plugs
 
 UUID = 'ABCD-1234'
 
@@ -271,3 +274,27 @@ def test_coordinator_update_forwards_optional_path():
     backend.update.reset_mock()
     assert coordinator.update('usb/ABCD-1234') == 'state'
     backend.update.assert_called_once_with('usb/ABCD-1234')
+
+
+def test_player_plugin_starts_and_stops_the_usb_manager(monkeypatch):
+    monkeypatch.setattr(plugs, 'ALLOW_DIRECT_IMPORTS', True)
+    sys.modules.pop('components.player.plugin', None)
+    player_plugin = importlib.import_module('components.player.plugin')
+    coordinator = Mock()
+    manager = Mock()
+    configure_usb = Mock(return_value=manager)
+    monkeypatch.setattr(player_plugin, 'player_ctrl', None)
+    monkeypatch.setattr(player_plugin, 'usb_storage', None)
+    monkeypatch.setattr(player_plugin, 'initialize_mpd_player',
+                        Mock(return_value=coordinator))
+    monkeypatch.setattr(player_plugin, 'configure_spotify', Mock())
+    monkeypatch.setattr(player_plugin, 'configure_jellyfin', Mock())
+    monkeypatch.setattr(player_plugin, 'configure_usb_storage', configure_usb)
+
+    player_plugin.initialize()
+    player_plugin.atexit()
+
+    configure_usb.assert_called_once_with(
+        player_plugin.__name__, coordinator)
+    manager.stop.assert_called_once_with()
+    coordinator.exit.assert_called_once_with()
