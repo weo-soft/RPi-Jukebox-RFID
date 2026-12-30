@@ -7,8 +7,10 @@ import pwd
 import socket
 import stat
 import subprocess
+import sys
 from configparser import ConfigParser
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -168,6 +170,7 @@ def make_usb_device(uuid='ABCD-1234', fs_type='vfat', action=None):
 
 def make_service(tmp_path, devices=None, mounts=None, disks=None, ops=None):
     config = make_config(tmp_path)
+    os.makedirs(config.library_root, exist_ok=True)
     probe = FakeProbe(mounts=mounts, disks=disks)
     ops = ops or FakeOps(probe)
     service = MODULE.UsbStorageService(
@@ -419,6 +422,36 @@ def test_adopts_existing_mounts_without_remounting(tmp_path):
     assert status_payload(tmp_path)['mounts'][0]['uuid'] == 'ABCD-1234'
 
 
+def test_adopts_existing_library_bind_without_checking_the_device_source(tmp_path):
+    config = make_config(tmp_path)
+    mounts = [
+        MODULE.MountEntry(
+            config.library_target, 'tmpfs', '0:44', 'rw,relatime'),
+    ]
+    service, _, ops = make_service(tmp_path, mounts=mounts)
+
+    service.startup()
+
+    assert ops.bind_calls == []
+
+
+def test_startup_removes_empty_leftover_service_directories(tmp_path):
+    config = make_config(tmp_path)
+    os.makedirs(os.path.join(config.mounts_root, 'OLD-UUID'))
+    os.makedirs(os.path.join(config.library_source, 'OLD-UUID'))
+    os.makedirs(os.path.join(config.library_source, 'not a uuid'))
+    service, _, _ = make_service(tmp_path)
+
+    service.startup()
+
+    assert not os.path.exists(
+        os.path.join(config.mounts_root, 'OLD-UUID'))
+    assert not os.path.exists(
+        os.path.join(config.library_source, 'OLD-UUID'))
+    assert os.path.exists(
+        os.path.join(config.library_source, 'not a uuid'))
+
+
 def test_startup_removes_stale_own_mounts(tmp_path, monkeypatch):
     config = make_config(tmp_path)
     source = os.path.join(config.mounts_root, 'OLD-UUID')
@@ -489,3 +522,32 @@ def test_service_unit_and_config_match_the_contract():
     assert config.owner == 'pi'
     assert config.group == 'pi'
     assert config.library_target.endswith('/shared/audiofolders/usb')
+
+
+def test_udev_provider_uses_a_block_monitor(monkeypatch):
+    devices = []
+
+    class FakeContext:
+        def list_devices(self, subsystem=None):
+            assert subsystem == 'block'
+            return devices
+
+    class FakeMonitor:
+        @classmethod
+        def from_netlink(cls, context):
+            monitor = cls()
+            monitor.context = context
+            monitor.filters = {}
+            return monitor
+
+        def filter_by(self, **kwargs):
+            self.filters.update(kwargs)
+
+    monkeypatch.setitem(sys.modules, 'pyudev', SimpleNamespace(
+        Context=FakeContext, Monitor=FakeMonitor))
+
+    provider = MODULE.UdevProvider()
+    monitor = provider.new_monitor()
+
+    assert monitor.filters == {'subsystem': 'block'}
+    assert provider.list_devices() == devices

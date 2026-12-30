@@ -264,7 +264,9 @@ def udev_block_device_info(device) -> BlockDeviceInfo:
         fs_usage=_device_property(device, 'ID_FS_USAGE'),
         disk_sys_name=str(getattr(disk, 'sys_name', '') or ''),
         disk_transport=_device_property(disk, 'TRAN'),
-        disk_removable=_device_property(disk, 'RM') == '1',
+        disk_removable=(
+            _device_property(disk, 'RM') == '1'
+            or _device_property(device, 'RM') == '1'),
         major_minor=major_minor or '',
     )
 
@@ -392,14 +394,17 @@ class FdMountApi:
                 ctypes.c_char_p(b''), ctypes.c_uint(flags))
         self._check(result, f'fd {target_fd}')
 
-    def bind(self, source: str, target: str) -> None:
+    def bind(self, source: str, target: str) -> int:
         tree_fd = self.open_tree(source)
+        target_fd = None
         try:
             target_fd = os.open(target, os.O_DIRECTORY | os.O_NOFOLLOW)
-            try:
-                self.move_mount(tree_fd, target_fd)
-            finally:
+            self.move_mount(tree_fd, target_fd)
+            return target_fd
+        except Exception:
+            if target_fd is not None:
                 os.close(target_fd)
+            raise
         finally:
             os.close(tree_fd)
 
@@ -421,8 +426,8 @@ class LinuxMountOperations:
             '-o', options, source, target,
         ])
 
-    def bind(self, source: str, target: str) -> None:
-        self._fd_api.bind(source, target)
+    def bind(self, source: str, target: str):
+        return self._fd_api.bind(source, target)
 
     def unmount(self, path: str, lazy: bool = False):
         argv = ['umount']
@@ -474,7 +479,7 @@ class UdevProvider:
         return list(self._context.list_devices(subsystem='block'))
 
     def new_monitor(self):
-        monitor = self._context.new_monitor(self._pyudev.Monitor.ACTION)
+        monitor = self._pyudev.Monitor.from_netlink(self._context)
         monitor.filter_by(subsystem='block')
         return monitor
 
@@ -495,6 +500,7 @@ class UsbStorageService:
         self._errors = {}
         self._socket = None
         self._socket_thread = None
+        self._library_bind_fd = None
         self._system_disks = set()
         self._owner_uid = pwd.getpwnam(config.owner).pw_uid
         self._group_gid = grp.getgrnam(config.group).gr_gid
@@ -504,6 +510,7 @@ class UsbStorageService:
     def startup(self):
         with self._lock:
             self._prepare_directories()
+            self._cleanup_leftover_directories()
             self._system_disks = self.probe.system_disks()
             self._reconcile()
             self._write_status()
@@ -540,7 +547,13 @@ class UsbStorageService:
             os.makedirs(path, mode=0o755, exist_ok=True)
             os.chmod(path, 0o755)
             self._chown_root(path)
-        os.makedirs(self.config.library_root, mode=0o755, exist_ok=True)
+        try:
+            library_info = os.lstat(self.config.library_root)
+        except FileNotFoundError:
+            raise LibraryPathInvalid('library_path_invalid') from None
+        if (stat.S_ISLNK(library_info.st_mode)
+                or not stat.S_ISDIR(library_info.st_mode)):
+            raise LibraryPathInvalid('library_path_invalid')
         target = self.config.library_target
         try:
             info = os.lstat(target)
@@ -565,23 +578,64 @@ class UsbStorageService:
         for entry in self.probe.current_mounts():
             if os.path.normpath(entry.mount_point) != target:
                 continue
-            if os.path.realpath(entry.source) != os.path.realpath(source):
-                raise LibraryPathInvalid('library_path_invalid')
+            # A bind mount reports its original filesystem as the source, not
+            # the directory it was cloned from. The root-owned target and the
+            # fd-based mount keep the path itself safe.
+            self._hold_library_bind_fd(target)
             return
-        self.ops.bind(source, target)
+        self._library_bind_fd = self.ops.bind(source, target)
         mounted = any(os.path.normpath(entry.mount_point) == target
                       for entry in self.probe.current_mounts())
         if not mounted:
+            self._close_library_bind_fd()
             raise LibraryPathInvalid('library_path_invalid')
+
+    def _hold_library_bind_fd(self, target):
+        try:
+            self._library_bind_fd = os.open(
+                target, os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            self._library_bind_fd = None
 
     def _cleanup_library_bind(self):
         target = self.config.library_target
         if not self._is_mounted(target):
+            self._close_library_bind_fd()
             return
         result = self.ops.unmount(target)
         if result.returncode != 0:
             self.logger.warning('Could not unmount %s: %s', target,
                                 (result.stderr or '').strip())
+        self._close_library_bind_fd()
+
+    def _close_library_bind_fd(self):
+        if self._library_bind_fd is not None:
+            try:
+                os.close(self._library_bind_fd)
+            except OSError:
+                pass
+            self._library_bind_fd = None
+
+    def _cleanup_leftover_directories(self):
+        for root in (self.config.mounts_root, self.config.library_source):
+            try:
+                entries = list(os.scandir(root))
+            except OSError:
+                continue
+            for entry in entries:
+                if not valid_uuid(entry.name):
+                    continue
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    if self._is_mounted(entry.path):
+                        continue
+                    info = entry.stat(follow_symlinks=False)
+                    if info.st_uid != 0 and os.geteuid() == 0:
+                        continue
+                    os.rmdir(entry.path)
+                except OSError:
+                    pass
 
     def _chown_root(self, path):
         if os.geteuid() == 0:
@@ -747,7 +801,9 @@ class UsbStorageService:
                 return None, f'Could not mount {info.device_node or info.fs_uuid}'
             if not mounted_target:
                 self._ensure_root_directory(target)
-                self.ops.bind(source, target)
+                bind_fd = self.ops.bind(source, target)
+                if isinstance(bind_fd, int):
+                    os.close(bind_fd)
                 mounted_target = True
             if not mounted_target:
                 return None, f'Could not expose {info.device_node or info.fs_uuid}'
@@ -861,7 +917,9 @@ class UsbStorageService:
                 if self._is_mounted(source):
                     try:
                         if not self._is_mounted(target):
-                            self.ops.bind(source, target)
+                            bind_fd = self.ops.bind(source, target)
+                            if isinstance(bind_fd, int):
+                                os.close(bind_fd)
                     except OSError:
                         self.logger.warning(
                             'Could not restore bind mount for %s', uuid)
