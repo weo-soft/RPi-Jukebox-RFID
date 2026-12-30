@@ -417,6 +417,7 @@ init_git_repo_from_tardir() { :; }
 setup_jukebox_core() { :; }
 setup_mcp23017() { CALLED+=("setup_mcp23017"); }
 setup_mpd() { :; }
+setup_usb_storage() { CALLED+=("setup_usb_storage"); }
 setup_spotify() { :; }
 setup_samba() { :; }
 setup_jellyfin() { CALLED+=("setup_jellyfin"); }
@@ -438,6 +439,7 @@ install
 [[ " ${CALLED[*]} " == *" customize_options "* ]] || fail "customize_options was not called in non-interactive mode"
 [[ " ${CALLED[*]} " == *" setup_mcp23017 "* ]] || fail "MCP23017 setup was not called"
 [[ " ${CALLED[*]} " == *" setup_jellyfin "* ]] || fail "Jellyfin setup was not called"
+[[ " ${CALLED[*]} " == *" setup_usb_storage "* ]] || fail "USB storage setup was not called"
 [[ " ${CALLED[*]} " == *" setup_display "* ]] || fail "display setup was not called"
 
 CALLED=()
