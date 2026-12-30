@@ -61,6 +61,7 @@ Nothing is installed before you confirm the summary.
   chose a Bluetooth speaker.
 * **Custom** also asks for network options (Wi-Fi hotspot, fixed IP address)
   and extras: kiosk mode, Spotify, Jellyfin, MCP23017 buttons, Samba,
+  USB storage,
   Bluetooth and an operating system update.
 
 The summary shows all answers. Select a line to change it or **Install** to
@@ -359,6 +360,7 @@ Every option below is a plain shell variable. Values set via the answer file or 
 | `MCP23017_ADDRESS` | `0x20` | yes | MCP23017 I2C address, `0x20` to `0x27` |
 | `MCP23017_I2C_BUS` | `1` | yes | MCP23017 I2C bus, 0 to 6 |
 | `ENABLE_SAMBA` | `false` | yes | Enable Samba network shares |
+| `ENABLE_USB_STORAGE` | `true` | yes | Install and enable the USB storage service |
 | `ENABLE_JELLYFIN` | `false` | yes | Configure the Jellyfin player backend in `jukebox.yaml` |
 | `JELLYFIN_HOST` | – | yes | Jellyfin server URL, e.g. `http://jellyfin.local:8096` |
 | `JELLYFIN_USERNAME` | – | yes | Jellyfin username |
@@ -394,3 +396,39 @@ To follow the installation closely, use this command in another terminal.
 ```bash
 cd; tail -f INSTALL-<fullname>.log
 ```
+
+## USB storage
+
+The installer enables USB storage by default. The
+`phoniebox-usb-storage.service` mounts supported USB filesystems below the MPD
+music directory:
+
+```text
+shared/audiofolders/usb/<UUID>
+```
+
+Supported filesystems are vfat/FAT32, exFAT, ext4 and NTFS. Mounts use
+`nosuid,nodev,noexec`; the service never formats, repairs or force-unmounts.
+Root, boot and swap disks and the disk of a USB boot system are never mounted
+automatically. Local media appear in the library as `usb/<UUID>`; reserved
+`.phoniebox` paths are hidden and locked for file management.
+
+The Web App's **USB Storage** settings section lists the connected media,
+shows read-only state and offers safe eject. A medium that is busy is not
+removed. Set `ENABLE_USB_STORAGE=false` to leave the service uninstalled.
+
+An ext4 medium with foreign ownership is not writable by the jukebox user. In
+interactive installations the installer asks once per connected ext4 medium
+whether to take ownership; the default is No. Non-interactive installations
+never ask and never change ownership. Run the interactive installer again
+with the medium attached to adopt it.
+
+Check the service on the Pi:
+
+```bash
+systemctl status phoniebox-usb-storage.service
+cat /run/phoniebox-usb-storage.json
+```
+
+Docker does not support USB passthrough; the storage manager reports the
+service as unavailable there.

@@ -9,6 +9,7 @@ ANSWER_KEYS = [
     'DISABLE_BLUETOOTH', 'DISABLE_ONBOARD_AUDIO', 'ENABLE_AUTOHOTSPOT', 'ENABLE_KIOSK_MODE',
     'ENABLE_JELLYFIN', 'ENABLE_MCP23017', 'ENABLE_MPD_OVERWRITE_INSTALL', 'ENABLE_RFID_READER',
     'ENABLE_SAMBA', 'ENABLE_STATIC_IP', 'ENABLE_WEBAPP', 'SETUP_SPOTIFY', 'UPDATE_RASPI_OS',
+    'ENABLE_USB_STORAGE',
     'AUTOHOTSPOT_COUNTRYCODE', 'MCP23017_ADDRESS', 'MCP23017_I2C_BUS',
     'AUTOHOTSPOT_PASSWORD', 'AUTOHOTSPOT_SSID', 'HIFIBERRY_BOARD', 'RFID_READER_MODULE',
     'SPOTIFY_CLIENT_ID', 'SPOTIFY_DEVICE_NAME', 'SPOTIFY_SOLOIST_API_KEY',
@@ -61,7 +62,7 @@ def test_recommended_setup_asks_about_hardware_only(run_installer, dialogs, tmp_
     review = dialogs.calls()[-1]
     assert '--menu' in review
     assert 'USB sound card (on-board audio off)' in review
-    assert any(item.startswith('Start now - about 20 minutes') for item in review)
+    assert any(item.startswith('Start now - about 21 minutes') for item in review)
     assert stat.S_IMODE((tmp_path / 'answers.conf').stat().st_mode) == 0o600
 
 

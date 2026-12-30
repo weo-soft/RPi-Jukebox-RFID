@@ -30,6 +30,7 @@ globs:
 
 # Define glob expressions to ignore
 ignores:
+  - ".venv/**"
   - "documentation/developers/docstring/*"
   - "src/**"
   - "LICENSE"

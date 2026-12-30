@@ -407,6 +407,7 @@ _step_extras() {
     items+=(jellyfin "Jellyfin media server (server and login are entered after the installation)" "$(ui_onoff "$ENABLE_JELLYFIN")")
     items+=(mcp23017 "MCP23017 buttons (16 inputs on the I2C bus)" "$(ui_onoff "$ENABLE_MCP23017")")
     items+=(samba "Network folder to copy music from your computer" "$(ui_onoff "$ENABLE_SAMBA")")
+    items+=(usb "USB storage - mount USB drives automatically" "$(ui_onoff "$ENABLE_USB_STORAGE")")
     items+=(bluetooth "Keep Bluetooth on (Bluetooth speakers or buttons)" "$(ui_onoff "$keep_bluetooth")")
     items+=(update "Update the operating system first (adds 10-30 minutes)" "$(ui_onoff "$UPDATE_RASPI_OS")")
 
@@ -417,6 +418,7 @@ _step_extras() {
     ENABLE_JELLYFIN=false
     ENABLE_MCP23017=false
     ENABLE_SAMBA=false
+    ENABLE_USB_STORAGE=false
     DISABLE_BLUETOOTH=true
     UPDATE_RASPI_OS=false
     ui_selected webapp && ENABLE_WEBAPP=true
@@ -425,6 +427,7 @@ _step_extras() {
     ui_selected jellyfin && ENABLE_JELLYFIN=true
     ui_selected mcp23017 && ENABLE_MCP23017=true
     ui_selected samba && ENABLE_SAMBA=true
+    ui_selected usb && ENABLE_USB_STORAGE=true
     ui_selected bluetooth && DISABLE_BLUETOOTH=false
     ui_selected update && UPDATE_RASPI_OS=true
 
@@ -461,6 +464,7 @@ estimate_install_minutes() {
   [[ "$ENABLE_KIOSK_MODE" == "true" ]] && (( minutes += 10 ))
   [[ "$ENABLE_MCP23017" == "true" ]] && (( minutes += 1 ))
   [[ "$ENABLE_SAMBA" == "true" ]] && (( minutes += 2 ))
+  [[ "$ENABLE_USB_STORAGE" == "true" ]] && (( minutes += 1 ))
   [[ "$SETUP_SPOTIFY" == "true" ]] && (( minutes += 2 ))
   echo "$minutes"
 }
@@ -506,6 +510,7 @@ _extras_summary() {
   [[ "$ENABLE_JELLYFIN" == "true" ]] && parts+=("Jellyfin")
   [[ "$ENABLE_MCP23017" == "true" ]] && parts+=("MCP23017")
   [[ "$ENABLE_SAMBA" == "true" ]] && parts+=("Samba")
+  [[ "$ENABLE_USB_STORAGE" == "true" ]] && parts+=("USB storage")
   [[ "$DISABLE_BLUETOOTH" != "true" ]] && parts+=("Bluetooth")
   [[ "$UPDATE_RASPI_OS" == "true" ]] && parts+=("OS update")
   if (( ${#parts[@]} == 0 )); then
@@ -619,6 +624,9 @@ _run_customize_options() {
   if ! problems=$(validate_answers); then
     exit_on_error "The answers cannot be installed:
 ${problems}"
+  fi
+  if [[ "$interactive" == "true" ]] && declare -F _usb_storage_offer_ext4_ownership >/dev/null; then
+    _usb_storage_offer_ext4_ownership
   fi
   if [[ "$interactive" == "true" ]]; then
     write_answer_file "${INSTALLATION_ANSWER_FILE}" \

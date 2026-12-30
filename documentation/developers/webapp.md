@@ -97,6 +97,15 @@ listing, batch deletion, and MPD refresh use the corresponding `entries` and
 `refresh` endpoints. nginx disables request buffering only for the upload
 endpoint; RPC and other JSON requests retain their 1 MiB limit.
 
+The **USB Storage** settings section reads the current state through
+`player.usb_storage.get_status`, subscribes to the `usb.storage` event and
+offers safe eject through `player.usb_storage.unmount`. The data comes from
+the root `phoniebox-usb-storage.service`; when the service is missing or the
+reported mount paths do not match the configured music directory, the section
+shows the service as unavailable. Mounted media appear as `usb/<UUID>` in the
+library; hidden `.phoniebox` paths are excluded from listing and file
+management.
+
 The command line clients `run_rpc_tool.py`, `run_publicity_sniffer.py` and
 `pbc` use the same endpoints.
 

@@ -30,6 +30,7 @@ const PASSIVE_COMMANDS = new Set([
   'timer_stop_player.get_state',
   'timer_idle_shutdown.get_state',
   'getJellyfinSettings',
+  'getUsbStorageStatus',
   'mcp23017Settings',
   'mcp23017LearnState',
 ]);
@@ -76,6 +77,7 @@ const INTERACTIVE_COMMANDS = new Set([
   'say_my_ip',
   'setAppSettings',
   'setJellyfinSettings',
+  'unmountUsbStorage',
   'testJellyfinConnection',
   'mcp23017SetButton',
   'mcp23017ClearButton',

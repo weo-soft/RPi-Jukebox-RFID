@@ -52,6 +52,13 @@ def _contains_path(root, path):
     return True
 
 
+def _reject_hidden_parts(parts):
+    if any(part.startswith('.') for part in parts):
+        raise LibraryError(
+            400, 'invalid_path',
+            'Hidden library paths are not accessible.')
+
+
 def _parse_relative_path(value, *, allow_root):
     if not isinstance(value, str):
         raise LibraryError(400, 'invalid_path', 'The library path must be a string.')
@@ -65,6 +72,7 @@ def _parse_relative_path(value, *, allow_root):
     parts = tuple(part for part in path.parts if part != '.')
     if not allow_root and not parts:
         raise LibraryError(400, 'invalid_path', 'The music-library root cannot be selected.')
+    _reject_hidden_parts(parts)
     return parts
 
 
@@ -79,6 +87,7 @@ def resolve_library_path(root, value, *, allow_root=True, require_exists=False):
     resolved = candidate.resolve(strict=require_exists)
     if not _contains_path(root, resolved) or (not allow_root and resolved == root):
         raise LibraryError(400, 'invalid_path', 'The library path must stay within the music library.')
+    _reject_hidden_parts(resolved.relative_to(root).parts)
     return resolved
 
 
@@ -244,6 +253,7 @@ class MusicLibrary:
             raise LibraryError(404, 'folder_not_found', 'The destination folder does not exist.') from error
         if not _contains_path(self.root, resolved):
             raise LibraryError(400, 'invalid_path', 'The library path must stay within the music library.')
+        _reject_hidden_parts(resolved.relative_to(self.root).parts)
         if not resolved.is_dir():
             raise LibraryError(400, 'not_a_folder', 'The destination path is not a folder.')
         return resolved
@@ -323,6 +333,10 @@ class MusicLibrary:
                 resolved = Path(entry.path).resolve(strict=False)
                 if not _contains_path(root, resolved):
                     continue
+                try:
+                    _reject_hidden_parts(resolved.relative_to(root).parts)
+                except LibraryError:
+                    continue
                 if entry.is_dir(follow_symlinks=True):
                     entry_type = 'directory'
                 elif entry.is_file(follow_symlinks=True):
@@ -361,6 +375,7 @@ class MusicLibrary:
             resolved = candidate.resolve(strict=False)
             if not _contains_path(root, resolved):
                 raise LibraryError(400, 'invalid_path', 'The library path must stay within the music library.')
+            _reject_hidden_parts(resolved.relative_to(root).parts)
             targets[candidate] = relative_path
 
         deleted = []

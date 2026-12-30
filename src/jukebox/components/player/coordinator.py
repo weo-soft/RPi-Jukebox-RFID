@@ -162,12 +162,16 @@ class PlayerCoordinator:
         return self._call_active('get_player_type_and_version')
 
     @plugs.tag
-    def update(self):
-        return self._call_default('update')
+    def update(self, path=None):
+        if path is None:
+            return self._call_default('update')
+        return self._call_default('update', path)
 
     @plugs.tag
-    def update_wait(self):
-        return self._call_default('update_wait')
+    def update_wait(self, path=None):
+        if path is None:
+            return self._call_default('update_wait')
+        return self._call_default('update_wait', path)
 
     @plugs.tag
     def play(self, pos=None):

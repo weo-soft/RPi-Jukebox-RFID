@@ -314,6 +314,19 @@ const commands = {
     argKeys: ['host'],
   },
 
+  getUsbStorageStatus: {
+    _package: 'player',
+    plugin: 'usb_storage',
+    method: 'get_status',
+  },
+
+  unmountUsbStorage: {
+    _package: 'player',
+    plugin: 'usb_storage',
+    method: 'unmount',
+    argKeys: ['uuid'],
+  },
+
   // MCP23017 buttons
   mcp23017Settings: {
     _package: 'mcp23017',

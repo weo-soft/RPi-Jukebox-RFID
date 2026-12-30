@@ -12,6 +12,11 @@ to be deployed on the Raspberry Pi directly for performance reasons.
 Depending on your host environment (Mac, Linux or Windows), you might
 need to adapt some of those commands to your needs.
 
+USB storage is not available in the Docker development environment. The root
+`phoniebox-usb-storage.service` is not installed there and USB passthrough is
+not supported; the Web App reports the storage service as unavailable. Use a
+native Raspberry Pi installation to test USB media.
+
 ## Prerequisites
 
 1. Install required software: Docker, Compose and pulseaudio

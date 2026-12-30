@@ -82,6 +82,7 @@ sudo -u mpd speaker-test -t wav -c 2
 # werden. Bei Wifi also braucht man 3 Funktionen: on / off / toggle. Toggle ist dann first swipe / second swipe
 
 import os
+import posixpath
 import mpd
 import threading
 import logging
@@ -98,6 +99,19 @@ import jukebox.playlistgenerator as playlistgenerator
 
 from jukebox.NvManager import nv_manager
 from .coverart_cache_manager import CoverartCacheManager
+
+
+def _normalize_update_path(path):
+    """Return a safe path relative to the MPD music directory."""
+    if not isinstance(path, str) or not path:
+        raise ValueError('Update path must be a non-empty string')
+    if '\x00' in path or path.startswith('/'):
+        raise ValueError('Update path must be relative to the music directory')
+    normalized = posixpath.normpath(path)
+    if normalized in ('.', '..') or normalized.startswith('../'):
+        raise ValueError('Update path must stay inside the music directory')
+    return normalized
+
 
 logger = logging.getLogger('jb.PlayerMPD')
 cfg = jukebox.cfghandler.get_handler('jukebox')
@@ -325,14 +339,18 @@ class PlayerMPD:
         return value
 
     @plugs.tag
-    def update(self):
+    def update(self, path=None):
+        """Trigger an MPD database update, optionally for one relative path."""
         with self.mpd_lock:
-            state = self.mpd_client.update()
+            if path is None:
+                state = self.mpd_client.update()
+            else:
+                state = self.mpd_client.update(_normalize_update_path(path))
         return state
 
     @plugs.tag
-    def update_wait(self):
-        state = self.update()
+    def update_wait(self, path=None):
+        state = self.update(path)
         self._db_wait_for_update(state)
         return state
 

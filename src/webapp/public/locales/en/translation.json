@@ -511,6 +511,31 @@
       "test-not-found": "No Jellyfin server found at any of the tested addresses.",
       "test-candidates": "Tested addresses:"
     },
+    "usb-storage": {
+      "title": "USB Storage",
+      "service-unavailable": "The USB storage service is not available.",
+      "configuration-mismatch": "The USB storage service uses a different library path than the jukebox.",
+      "no-devices": "No USB media connected.",
+      "mounts": "Connected media",
+      "used": "Used",
+      "free": "Free",
+      "read-only": "Read-only",
+      "eject": "Safely eject {{label}}",
+      "eject-title": "Safely eject medium",
+      "eject-confirm": "Safely eject {{label}}? Active playback or file access may prevent the eject.",
+      "eject-action": "Eject",
+      "ejecting": "Ejecting…",
+      "refresh": "Refresh",
+      "errors": {
+        "heading": "USB storage errors",
+        "busy": "The medium is busy. Stop playback or file access and try again.",
+        "invalid-response": "The USB storage service returned an invalid response.",
+        "invalid-uuid": "The medium identifier is invalid.",
+        "service-unavailable": "The USB storage service is not available.",
+        "unknown-uuid": "The medium is no longer mounted.",
+        "unmount-failed": "The medium could not be ejected."
+      }
+    },
     "display": {
       "title": "Display",
       "state": "State",

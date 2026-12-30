@@ -174,3 +174,49 @@ def test_uploaded_file_mode_is_shared_writable(music_library):
     upload.finish()
 
     assert os.stat(root / 'track.wav').st_mode & 0o777 == 0o666
+
+
+def test_hidden_paths_are_locked_for_all_library_operations(music_library):
+    library, root, _ = music_library
+    reserved = root / '.phoniebox'
+    reserved.mkdir()
+    secret = reserved / 'secret.txt'
+    secret.write_text('secret')
+
+    with pytest.raises(LibraryError) as error:
+        library.start_upload('.phoniebox', 'song.mp3')
+    assert error.value.status == 400
+    assert error.value.code == 'invalid_path'
+    with pytest.raises(LibraryError):
+        library.create_folder('.phoniebox', 'folder')
+    with pytest.raises(LibraryError):
+        library.list_entries('.phoniebox')
+    with pytest.raises(LibraryError):
+        library.delete_entries(['.phoniebox/secret.txt'])
+
+    assert secret.exists()
+    assert '.phoniebox' not in [
+        entry['name'] for entry in library.list_entries('.')]
+
+
+def test_symlink_to_hidden_path_is_not_accessible(music_library):
+    library, root, _ = music_library
+    reserved = root / '.phoniebox'
+    reserved.mkdir()
+    (root / 'visible').symlink_to(reserved, target_is_directory=True)
+
+    with pytest.raises(LibraryError) as error:
+        library.list_entries('visible')
+
+    assert error.value.code == 'invalid_path'
+
+
+def test_usb_folders_remain_visible_in_the_library(music_library):
+    library, root, _ = music_library
+    album = root / 'usb' / 'ABCD-1234' / 'Album'
+    album.mkdir(parents=True)
+    (album / 'track.mp3').write_bytes(b'audio')
+
+    entries = library.list_entries('usb/ABCD-1234')
+
+    assert [entry['name'] for entry in entries] == ['Album']

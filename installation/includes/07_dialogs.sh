@@ -106,6 +106,12 @@ ui_yesno() {
     "$(_ui_box_height "$(_ui_text_lines "$text")")" "$UI_WIDTH"
 }
 
+ui_yesno_default_no() {
+  local text="$1" yes="${2:-Yes}" no="${3:-No}"
+  _ui --defaultno --yes-button "$yes" --no-button "$no" --yesno "$text" \
+    "$(_ui_box_height "$(_ui_text_lines "$text")")" "$UI_WIDTH"
+}
+
 ui_input() {
   local text="$1" default="$2"
   _ui --ok-button "Next" --cancel-button "Back" --inputbox "$text" \

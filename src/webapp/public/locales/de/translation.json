@@ -511,6 +511,31 @@
       "test-not-found": "Kein Jellyfin-Server unter den getesteten Adressen gefunden.",
       "test-candidates": "Getestete Adressen:"
     },
+    "usb-storage": {
+      "title": "USB-Speicher",
+      "service-unavailable": "Der USB-Speicherdienst ist nicht verfügbar.",
+      "configuration-mismatch": "Der USB-Speicherdienst verwendet einen anderen Bibliothekspfad als die Jukebox.",
+      "no-devices": "Kein USB-Medium angeschlossen.",
+      "mounts": "Angeschlossene Medien",
+      "used": "Belegt",
+      "free": "Frei",
+      "read-only": "Nur lesen",
+      "eject": "{{label}} sicher entfernen",
+      "eject-title": "Medium sicher entfernen",
+      "eject-confirm": "{{label}} sicher entfernen? Laufende Wiedergabe oder Dateizugriffe können das Entfernen verhindern.",
+      "eject-action": "Entfernen",
+      "ejecting": "Wird entfernt…",
+      "refresh": "Aktualisieren",
+      "errors": {
+        "heading": "USB-Speicherfehler",
+        "busy": "Das Medium ist beschäftigt. Beende Wiedergabe oder Dateizugriff und versuche es erneut.",
+        "invalid-response": "Der USB-Speicherdienst hat eine ungültige Antwort geliefert.",
+        "invalid-uuid": "Die Medium-Kennung ist ungültig.",
+        "service-unavailable": "Der USB-Speicherdienst ist nicht verfügbar.",
+        "unknown-uuid": "Das Medium ist nicht mehr eingebunden.",
+        "unmount-failed": "Das Medium konnte nicht entfernt werden."
+      }
+    },
     "display": {
       "title": "Display",
       "state": "State",
