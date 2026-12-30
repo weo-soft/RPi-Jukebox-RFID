@@ -29,6 +29,34 @@ _jukebox_core_install_settings() {
   cp -f "${INSTALLATION_PATH}/resources/default-settings/logger.default.yaml" "${SETTINGS_PATH}/logger.yaml"
 }
 
+_jukebox_core_prepare_directories() {
+  print_lc "  Create shared cache and secret directories"
+  mkdir -p "${SHARED_PATH}/cache/covers" \
+    "${SHARED_PATH}/cache/jellyfin" \
+    "${SHARED_PATH}/secrets"
+  chmod 0755 "${SHARED_PATH}/cache" \
+    "${SHARED_PATH}/cache/covers" \
+    "${SHARED_PATH}/cache/jellyfin"
+  chmod 0700 "${SHARED_PATH}/secrets"
+  if [[ "$(id -u)" -eq 0 \
+      && -n "${CURRENT_USER:-}" \
+      && -n "${CURRENT_USER_GROUP:-}" ]]; then
+    chown -R "${CURRENT_USER}:${CURRENT_USER_GROUP}" \
+      "${SHARED_PATH}/cache" \
+      "${SHARED_PATH}/secrets"
+  fi
+}
+
+_jukebox_core_migrate_settings() {
+  print_lc "  Remove obsolete cover-cache settings and files"
+  "${VIRTUAL_ENV}/bin/python3" \
+    "${INSTALLATION_PATH}/installation/helpers/jukebox_config.py" \
+    --config "${SETTINGS_PATH}/jukebox.yaml"
+  if [ $? -ne 0 ]; then
+    print_c "  WARNING: Could not migrate obsolete cover-cache settings."
+  fi
+}
+
 _jukebox_core_register_as_service() {
   print_lc "  Register Jukebox Core user service"
 
@@ -47,6 +75,12 @@ _jukebox_core_check() {
     verify_apt_packages $apt_packages
 
     verify_dirs_exists "${VIRTUAL_ENV}"
+    verify_dirs_chmod_chown 755 "${CURRENT_USER}" "${CURRENT_USER_GROUP}" \
+      "${SHARED_PATH}/cache" \
+      "${SHARED_PATH}/cache/covers" \
+      "${SHARED_PATH}/cache/jellyfin"
+    verify_dirs_chmod_chown 700 "${CURRENT_USER}" "${CURRENT_USER_GROUP}" \
+      "${SHARED_PATH}/secrets"
 
     local pip_modules=$(get_args_from_file "${INSTALLATION_PATH}/requirements.txt")
     verify_pip_modules $pip_modules
@@ -66,6 +100,8 @@ _jukebox_core_check() {
 
 _run_setup_jukebox_core() {
     _jukebox_core_install_python_requirements
+    _jukebox_core_prepare_directories
+    _jukebox_core_migrate_settings
     _jukebox_core_install_settings
     _jukebox_core_register_as_service
     _jukebox_core_check

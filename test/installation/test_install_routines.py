@@ -104,3 +104,66 @@ setup_rfid_reader
     assert result.returncode == 0, result.stdout + result.stderr
     assert ('RUN /home/pi/RPi-Jukebox-RFID/installation/components/setup_rfid_reader.sh '
             '--reader generic_nfcpy --deps no --force --params device_path=usb:072f:2200') in result.stdout
+
+
+def test_core_setup_creates_shared_cache_and_secret_directories(tmp_path):
+    shared = tmp_path / 'shared'
+    user = subprocess.run(
+        ['id', '-un'], capture_output=True, text=True, check=True).stdout.strip()
+    group = subprocess.run(
+        ['id', '-gn'], capture_output=True, text=True, check=True).stdout.strip()
+    code = """
+SHARED_PATH="${SHARED_PATH}"
+CURRENT_USER="${CURRENT_USER_TEST}"
+CURRENT_USER_GROUP="${CURRENT_USER_GROUP_TEST}"
+_jukebox_core_prepare_directories
+"""
+    result = run(
+        'setup_jukebox_core.sh', code, tmp_path,
+        env={
+            'SHARED_PATH': str(shared),
+            'CURRENT_USER_TEST': user,
+            'CURRENT_USER_GROUP_TEST': group,
+        })
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    for relative, mode in (
+        ('cache', 0o755),
+        ('cache/covers', 0o755),
+        ('cache/jellyfin', 0o755),
+        ('secrets', 0o700),
+    ):
+        path = shared / relative
+        assert path.is_dir(), relative
+        assert path.stat().st_mode & 0o777 == mode, relative
+
+
+def test_core_setup_runs_the_configuration_migration_helper(tmp_path):
+    venv = tmp_path / 'venv'
+    stub = venv / 'bin' / 'python3'
+    stub.parent.mkdir(parents=True)
+    args_file = tmp_path / 'python-args.txt'
+    stub.write_text(
+        '#!/usr/bin/env bash\nprintf \'%s\\n\' "$@" > "$PYTHON_ARGS_FILE"\n')
+    stub.chmod(0o755)
+    settings_path = tmp_path / 'settings'
+    code = """
+VIRTUAL_ENV="${STUB_VENV}"
+INSTALLATION_PATH="${REPOSITORY_ROOT_FOR_TEST}"
+SETTINGS_PATH="${SETTINGS_PATH_FOR_TEST}"
+_jukebox_core_migrate_settings
+"""
+    result = run(
+        'setup_jukebox_core.sh', code, tmp_path,
+        env={
+            'STUB_VENV': str(venv),
+            'REPOSITORY_ROOT_FOR_TEST': str(ROOT),
+            'SETTINGS_PATH_FOR_TEST': str(settings_path),
+            'PYTHON_ARGS_FILE': str(args_file),
+        })
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'Remove obsolete cover-cache settings and files' in result.stdout
+    arguments = args_file.read_text().splitlines()
+    assert arguments[0].endswith('installation/helpers/jukebox_config.py')
+    assert arguments[1:] == ['--config', str(settings_path / 'jukebox.yaml')]

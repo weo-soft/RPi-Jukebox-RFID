@@ -32,6 +32,11 @@ def write_config(path, secrets_path, token_file, password='yaml-pw'):
         f'    password: {password}\n'
         '    catalog_cache_ttl: 120\n'
         '    request_timeout: 45\n'
+        '    cover_max_size: 200\n'
+        '    stream_proxy:\n'
+        '      bind_address: 0.0.0.0\n'
+        '      port: 5558\n'
+        '      public_url: http://jukebox:5558\n'
         f'    token_file: {token_file}\n'
         '    device_id: installation-device\n'
     )
@@ -66,6 +71,12 @@ def test_helper_moves_password_to_secret_and_clears_changed_token(tmp_path):
     assert 'password' not in jellyfin
     assert jellyfin['catalog_cache_ttl'] == 120
     assert jellyfin['request_timeout'] == 45
+    assert jellyfin['cover_max_size'] == 200
+    assert jellyfin['stream_proxy'] == {
+        'bind_address': '0.0.0.0',
+        'port': 5558,
+        'public_url': 'http://jukebox:5558',
+    }
     assert jellyfin['token_file'] == str(token_path)
     assert jellyfin['device_id'] == 'installation-device'
     assert 'Keep this comment' in config_path.read_text(encoding='utf-8')
