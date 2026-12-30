@@ -7,13 +7,14 @@ backend.
 
 import logging
 import queue
-import re
 import threading
 import time
 
 import jukebox.multitimer as multitimer
 import jukebox.publishing as publishing
 from jukebox.covercache import CoverResult
+
+from .stream_proxy import legacy_stream_item_id
 
 
 ALBUM_URI_PREFIX = 'service:jellyfin:album:'
@@ -48,11 +49,6 @@ RESTORE_TIMEOUT = 300.0
 #: server that just proved unreachable.
 CATALOG_RETRY_DELAY = 30.0
 
-#: Matches the item id inside a Jellyfin stream URL, e.g.
-#: ``http://host/Audio/<id>/stream?static=true&ApiKey=...``. Used to recover
-#: track metadata when MPD reports a normalized variant of the stream URL.
-_STREAM_URL_ITEM_ID_RE = re.compile(r'/Audio/(?P<item_id>[^/?#]+)/stream')
-
 logger = logging.getLogger('jb.player.jellyfin')
 
 
@@ -78,12 +74,13 @@ class JellyfinBackend:
     """Duck-typed player backend exposing a Jellyfin catalog and MPD playback."""
 
     def __init__(self, api, mpd, cache_ttl=300.0, catalog_store=None,
-                 cover_cache=None, cover_max_size=300):
+                 cover_cache=None, cover_max_size=300, stream_proxy=None):
         self._api = api
         self._mpd = mpd
         self._catalog_store = catalog_store
         self._cover_cache = cover_cache
         self._cover_max_size = int(cover_max_size or 300)
+        self._stream_proxy = stream_proxy
         self._active = False
         # stream URL -> {uri, title, artist, album, duration, track, item_id}
         self._stream_to_track = {}
@@ -136,7 +133,11 @@ class JellyfinBackend:
     # ------------------------------------------------------------------
 
     def exit(self):
-        """Close the status poller and the HTTP session."""
+        """Stop the stream proxy, the status poller and the HTTP session."""
+        if self._stream_proxy is not None:
+            stop = getattr(self._stream_proxy, 'stop', None)
+            if callable(stop):
+                stop()
         if self._status_timer is not None:
             self._status_timer.close()
             self._status_timer = None
@@ -415,6 +416,25 @@ class JellyfinBackend:
             'cover_url': None,
         }
 
+    def _stream_url_for_item(self, item_id):
+        if self._stream_proxy is None:
+            raise RuntimeError('Jellyfin stream proxy is not initialized')
+        return self._stream_proxy.url_for_item(item_id)
+
+    def _proxy_stream_item_id(self, file_url):
+        if self._stream_proxy is None:
+            return None
+        try:
+            return self._stream_proxy.item_id_from_url(file_url)
+        except Exception:
+            return None
+
+    def _stream_item_id(self, file_url):
+        item_id = self._proxy_stream_item_id(file_url)
+        if item_id is not None:
+            return item_id
+        return legacy_stream_item_id(file_url)
+
     # ------------------------------------------------------------------
     # Playback
     # ------------------------------------------------------------------
@@ -427,12 +447,8 @@ class JellyfinBackend:
             return
         try:
             tracks = self._api.get_album_children(album_id)
-            # get_stream_url() authenticates lazily and can raise, so it
-            # stays inside the guarded block: an unreachable server or
-            # rejected credentials must degrade to a logged error and not
-            # propagate into the card-swipe path.
             stream_to_track = {
-                self._api.get_stream_url(track['Id']): self._track_info(track)
+                self._stream_url_for_item(track['Id']): self._track_info(track)
                 for track in tracks
                 if track.get('Id')
             }
@@ -454,10 +470,8 @@ class JellyfinBackend:
         if not item:
             logger.warning("Jellyfin track not found: '%s'", song_url)
             return
-        # Separate block: the item check sits between the two API calls, so
-        # the guard around get_item() cannot be extended.
         try:
-            stream_url = self._api.get_stream_url(track_id)
+            stream_url = self._stream_url_for_item(track_id)
         except Exception as error:
             logger.error("Jellyfin play_single failed: %s", error)
             return
@@ -591,7 +605,11 @@ class JellyfinBackend:
         file_url = self._mpd_stream_url()
         if file_url is None:
             return None
-        if _STREAM_URL_ITEM_ID_RE.search(file_url) is None:
+        if self._proxy_stream_item_id(file_url) is None:
+            if legacy_stream_item_id(file_url) is not None:
+                # The queue cleanup replaces direct stream URLs with proxy
+                # URLs; claim the playback after that migration.
+                return None
             return False
         logger.info("Claiming the Jellyfin stream MPD restored after a restart")
         return True
@@ -670,12 +688,10 @@ class JellyfinBackend:
             track = self._stream_to_track.get(song_url)
             if track is not None:
                 track_id = component_id_from_uri(track['uri'])
-        if track_id is None and isinstance(song_url, str):
+        if track_id is None:
             # A raw stream URL for a track not seen this session (e.g. after
-            # a restart): the item id is embedded in the URL.
-            match = _STREAM_URL_ITEM_ID_RE.search(song_url)
-            if match:
-                track_id = match.group('item_id')
+            # a restart): resolve its signed item id.
+            track_id = self._stream_item_id(song_url)
         return track_id
 
     def _fetch_cover(self, item_id):
@@ -797,11 +813,10 @@ class JellyfinBackend:
         stream_item_id = None
         if track is None and isinstance(file_url, str):
             # MPD may normalize the stream URL (query order, path), so the
-            # exact lookup above can miss. Recover the metadata from the item
-            # id that is embedded in the stream URL.
-            stream_match = _STREAM_URL_ITEM_ID_RE.search(file_url)
-            if stream_match:
-                stream_item_id = stream_match.group('item_id')
+            # exact lookup above can miss. Recover the metadata from the
+            # signed item id in the proxy URL.
+            stream_item_id = self._stream_item_id(file_url)
+            if stream_item_id is not None:
                 track = self._track_by_item_id.get(stream_item_id)
                 if track is None:
                     # A stream this process did not start (MPD restores its
@@ -814,9 +829,8 @@ class JellyfinBackend:
             track = {}
             if self._is_stream_url(file_url):
                 # A Jellyfin stream URL must never surface on an RPC/publish
-                # channel (it carries the token). Mask it; a lookup that is
-                # still running resolves on its own, only one that failed is
-                # worth a warning.
+                # channel. Mask it; a lookup that is still running resolves
+                # on its own, only one that failed is worth a warning.
                 if stream_item_id in self._track_resolve_retry_after:
                     self._warn_unmapped_stream(file_url)
                 file_url = ''
@@ -837,13 +851,9 @@ class JellyfinBackend:
             'cover_url': self._status_cover_url(track),
         }
 
-    @classmethod
-    def _is_stream_url(cls, file_url):
+    def _is_stream_url(self, file_url):
         """Return whether ``file_url`` looks like a Jellyfin stream URL."""
-        return (
-            isinstance(file_url, str)
-            and _STREAM_URL_ITEM_ID_RE.search(file_url) is not None
-        )
+        return self._stream_item_id(file_url) is not None
 
     def _warn_unmapped_stream(self, file_url):
         """Log a throttled warning for a stream that could not be mapped.
@@ -855,8 +865,7 @@ class JellyfinBackend:
         if file_url in self._unmapped_stream_warnings:
             return
         self._unmapped_stream_warnings.add(file_url)
-        match = _STREAM_URL_ITEM_ID_RE.search(file_url)
-        item_id = match.group('item_id') if match else 'unknown'
+        item_id = self._stream_item_id(file_url) or 'unknown'
         logger.warning(
             "MPD is playing a Jellyfin stream for item '%s' that is not mapped "
             "to a track; hiding the stream URL from the published status",

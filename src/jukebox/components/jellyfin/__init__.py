@@ -10,6 +10,7 @@ from .jellyfin_backend import JellyfinBackend
 from .jellyfin_token_store import JellyfinTokenStore
 from .credentials import load_password
 from .catalog_store import JellyfinCatalogStore
+from .stream_proxy import JellyfinStreamProxy
 
 
 logger = logging.getLogger('jb.player.jellyfin')
@@ -20,6 +21,11 @@ DEFAULT_CATALOG_CACHE_TTL = 300
 
 #: Default maximum width/height in pixels for downloaded cover art.
 DEFAULT_COVER_MAX_SIZE = 300
+
+#: Default local address and public URL of the signed stream proxy.
+DEFAULT_STREAM_PROXY_BIND_ADDRESS = '127.0.0.1'
+DEFAULT_STREAM_PROXY_PORT = 5557
+DEFAULT_STREAM_PROXY_PUBLIC_URL = 'http://127.0.0.1:5557'
 
 
 def _resolve_device_id(token_store, configured):
@@ -120,6 +126,17 @@ def configure_jellyfin(player_ctrl):
                         value=DEFAULT_COVER_MAX_SIZE)
         or DEFAULT_COVER_MAX_SIZE,
         DEFAULT_COVER_MAX_SIZE)
+    stream_proxy_bind = cfg.setndefault(
+        'players', 'jellyfin', 'stream_proxy', 'bind_address',
+        value=DEFAULT_STREAM_PROXY_BIND_ADDRESS)
+    stream_proxy_port = _positive_int(
+        cfg.setndefault(
+            'players', 'jellyfin', 'stream_proxy', 'port',
+            value=DEFAULT_STREAM_PROXY_PORT) or DEFAULT_STREAM_PROXY_PORT,
+        DEFAULT_STREAM_PROXY_PORT)
+    stream_proxy_public_url = cfg.setndefault(
+        'players', 'jellyfin', 'stream_proxy', 'public_url',
+        value=DEFAULT_STREAM_PROXY_PUBLIC_URL)
 
     if not enabled:
         return None
@@ -140,11 +157,28 @@ def configure_jellyfin(player_ctrl):
         token_store=token_store,
         device_id=_resolve_device_id(token_store, configured_device_id))
 
+    try:
+        stream_proxy = JellyfinStreamProxy(
+            api,
+            bind_address=(
+                stream_proxy_bind or DEFAULT_STREAM_PROXY_BIND_ADDRESS),
+            port=stream_proxy_port,
+            public_url=(
+                stream_proxy_public_url or DEFAULT_STREAM_PROXY_PUBLIC_URL),
+        )
+        stream_proxy.start()
+    except Exception as error:
+        logger.error(
+            "Could not start the Jellyfin stream proxy: %s", error)
+        api.close()
+        return None
+
     backend = JellyfinBackend(
         api, player_ctrl._get_backend('mpd'), cache_ttl,
         catalog_store=JellyfinCatalogStore(catalog_cache_file),
         cover_cache=getattr(player_ctrl, 'cover_cache', None),
-        cover_max_size=cover_max_size)
+        cover_max_size=cover_max_size,
+        stream_proxy=stream_proxy)
     player_ctrl.register_backend('jellyfin', backend)
     _jellyfin_backend = backend
     backend.start_warmup()

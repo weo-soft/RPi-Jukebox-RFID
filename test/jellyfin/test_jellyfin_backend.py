@@ -27,7 +27,8 @@ from components.jellyfin.jellyfin_backend import (
 )
 from jukebox.covercache import CoverCache, CoverImage, CoverNotFound
 
-STREAM_URL = (
+STREAM_URL = 'http://127.0.0.1:5557/stream/{item_id}'
+LEGACY_STREAM_URL = (
     'http://jellyfin.local:8096/Audio/{item_id}/stream'
     '?static=true&ApiKey=secret-token'
 )
@@ -49,12 +50,49 @@ class FakeTimer:
         self.closed = True
 
 
+class FakeStreamProxy:
+    def __init__(self, api=None, *, bind_address='127.0.0.1', port=5557,
+                 public_url='http://127.0.0.1:5557', **_kwargs):
+        self.api = api
+        self.bind_address = bind_address
+        self.port = port
+        self.public_url = public_url
+        self.started = False
+        self.stopped = False
+
+    @staticmethod
+    def url_for_item(item_id):
+        return STREAM_URL.format(item_id=item_id)
+
+    @staticmethod
+    def item_id_from_url(url):
+        prefix = 'http://127.0.0.1:5557/stream/'
+        if not isinstance(url, str) or not url.startswith(prefix):
+            return None
+        item_id = url[len(prefix):].split('?', 1)[0]
+        return item_id or None
+
+    def start(self):
+        self.started = True
+
+    def stop(self):
+        self.stopped = True
+
+
+FAKE_STREAM_PROXY = FakeStreamProxy()
+
+
+@pytest.fixture(autouse=True)
+def patch_stream_proxy_class(monkeypatch):
+    monkeypatch.setattr(
+        'components.jellyfin.JellyfinStreamProxy', FakeStreamProxy)
+
+
 def make_api():
     api = Mock()
     api.get_albums.return_value = []
     api.get_album_children.return_value = []
     api.get_item.return_value = None
-    api.get_stream_url.side_effect = lambda item_id: STREAM_URL.format(item_id=item_id)
     api.get_coverart.return_value = CoverImage(COVER_IMAGE, 'image/jpeg')
     return api
 
@@ -92,7 +130,8 @@ def make_mpd():
 
 
 def make_backend(api=None, mpd=None, cache_ttl=300.0, catalog_store=None,
-                 cover_cache=None, cover_max_size=300):
+                 cover_cache=None, cover_max_size=300,
+                 stream_proxy=FAKE_STREAM_PROXY):
     with patch('jukebox.multitimer.GenericEndlessTimerClass', FakeTimer):
         backend = JellyfinBackend(
             api if api is not None else make_api(),
@@ -101,6 +140,7 @@ def make_backend(api=None, mpd=None, cache_ttl=300.0, catalog_store=None,
             catalog_store=catalog_store,
             cover_cache=cover_cache,
             cover_max_size=cover_max_size,
+            stream_proxy=stream_proxy,
         )
     return backend
 
@@ -813,15 +853,14 @@ def test_playback_failure_does_not_mutate_mpd():
 
 def test_play_album_degrades_when_auth_fails(caplog):
     api = make_api()
-    api.get_album_children.return_value = [track_item()]
-    api.get_stream_url.side_effect = JellyfinAuthError('login failed')
+    api.get_album_children.side_effect = JellyfinAuthError('login failed')
     mpd = make_mpd()
     backend = make_backend(api, mpd)
 
     backend.play_album(None, None, content_uri=f'{ALBUM_URI_PREFIX}album-1')
 
-    # get_stream_url() logs in lazily; a rejected login must not reach the
-    # card-swipe path.
+    # The catalog request logs in lazily; a rejected login must not reach
+    # the card-swipe path.
     mpd.clear_playlist.assert_not_called()
     mpd.add_to_playlist.assert_not_called()
     assert 'Jellyfin play_album failed' in caplog.text
@@ -829,8 +868,7 @@ def test_play_album_degrades_when_auth_fails(caplog):
 
 def test_play_single_degrades_when_auth_fails(caplog):
     api = make_api()
-    api.get_item.return_value = track_item()
-    api.get_stream_url.side_effect = JellyfinAuthError('login failed')
+    api.get_item.side_effect = JellyfinAuthError('login failed')
     mpd = make_mpd()
     backend = make_backend(api, mpd)
 
@@ -1291,8 +1329,8 @@ def test_restore_claims_the_stream_mpd_restored_and_adopts(
     backend.start_restore(adopted.set)
 
     assert adopted.wait(5.0)
-    # The first poll masks the restored stream URL (it carries the token) and
-    # asks for the metadata in the background.
+    # The first poll masks the restored signed stream URL and asks for the
+    # metadata in the background.
     assert backend._normalize_status(mpd.mpd_status)['file'] == ''
     backend._track_resolve_queue.join()
     # The next poll reports the track, and the album cover comes from the
@@ -1320,6 +1358,24 @@ def test_restore_ignores_content_of_other_providers(monkeypatch):
 
     assert not adopted.is_set()
     api.get_item.assert_not_called()
+
+
+def test_restore_waits_for_the_legacy_queue_migration(monkeypatch):
+    monkeypatch.setattr(jellyfin_backend, 'RESTORE_POLL_INTERVAL', 0.01)
+    api = make_api()
+    mpd = make_mpd()
+    mpd.mpd_status = {
+        'file': LEGACY_STREAM_URL.format(item_id='track-1'),
+        'state': 'pause',
+    }
+    backend = make_backend(api, mpd)
+    adopted = threading.Event()
+
+    backend.start_restore(adopted.set)
+    assert not adopted.wait(0.1)
+
+    mpd.mpd_status['file'] = STREAM_URL.format(item_id='track-1')
+    assert adopted.wait(5.0)
 
 
 def test_restore_does_not_claim_playback_started_in_this_process(
@@ -1492,7 +1548,7 @@ def test_playerstatus_resolves_normalized_stream_url_via_item_id():
     # MPD reports a normalized variant of the stream URL (e.g. an extra query
     # parameter), so the exact map lookup misses and the item id is used.
     mpd.playerstatus.return_value = {
-        'file': STREAM_URL.format(item_id='track-1') + '&param=1',
+        'file': STREAM_URL.format(item_id='track-1') + '?param=1',
         'state': 'play',
         'song': '0',
     }
@@ -1515,8 +1571,8 @@ def test_failed_metadata_lookup_warns_once_about_the_masked_stream(caplog):
     }
 
     with caplog.at_level(logging.WARNING):
-        # The first poll masks the URL (it carries the token) and starts the
-        # metadata lookup, which fails.
+        # The first poll masks the signed stream URL and starts the metadata
+        # lookup, which fails.
         assert backend._normalize_status(mpd.mpd_status)['file'] == ''
         backend._track_resolve_queue.join()
         # The failed lookup is worth one warning per stream URL, not one per
@@ -1538,8 +1594,7 @@ def test_playerstatus_masks_unmapped_stream_url():
     mpd = make_mpd()
     backend = make_backend(api, mpd)
     mpd.playerstatus.return_value = {
-        'file': ('http://jellyfin.local:8096/Audio/unknown-item/stream'
-                 '?static=true&ApiKey=secret-token'),
+        'file': LEGACY_STREAM_URL.format(item_id='unknown-item'),
         'state': 'play',
     }
 
@@ -1563,6 +1618,19 @@ def test_playerstatus_keeps_non_stream_mpd_file():
 
     # A plain MPD file carries no credentials and stays visible.
     assert status['file'] == '/home/pi/Music/SomeAlbum/track.mp3'
+
+
+def test_play_single_without_stream_proxy_degrades(caplog):
+    api = make_api()
+    api.get_item.return_value = track_item()
+    mpd = make_mpd()
+    backend = make_backend(api, mpd, stream_proxy=None)
+
+    backend.play_single(f'{TRACK_URI_PREFIX}track-1')
+
+    mpd.clear_playlist.assert_not_called()
+    mpd.add_to_playlist.assert_not_called()
+    assert 'Jellyfin play_single failed' in caplog.text
 
 
 def test_playlistinfo_returns_single_normalized_status():
@@ -1978,6 +2046,54 @@ def test_configure_jellyfin_uses_the_shared_cover_cache(
 
     assert backend._cover_cache is cover_cache
     wait_for_fetch_finished(backend)
+
+
+def test_configure_jellyfin_starts_and_stops_the_stream_proxy(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        'jukebox.multitimer.GenericEndlessTimerClass', FakeTimer)
+    monkeypatch.setattr(
+        'components.jellyfin.JellyfinApiClient',
+        Mock(return_value=make_identified_api()))
+    enable_jellyfin(tmp_path, stream_proxy={
+        'bind_address': '0.0.0.0',
+        'port': 5558,
+        'public_url': 'http://jukebox:5558',
+    })
+
+    backend = configure_jellyfin(make_player_ctrl())
+
+    proxy = backend._stream_proxy
+    assert isinstance(proxy, FakeStreamProxy)
+    assert proxy.started is True
+    assert (proxy.bind_address, proxy.port, proxy.public_url) == (
+        '0.0.0.0', 5558, 'http://jukebox:5558')
+    wait_for_fetch_finished(backend)
+    backend.exit()
+    assert proxy.stopped is True
+
+
+def test_configure_jellyfin_disables_backend_when_proxy_start_fails(
+        tmp_path, monkeypatch):
+    class FailingStreamProxy(FakeStreamProxy):
+        def start(self):
+            raise OSError('address already in use')
+
+    monkeypatch.setattr(
+        'jukebox.multitimer.GenericEndlessTimerClass', FakeTimer)
+    monkeypatch.setattr(
+        'components.jellyfin.JellyfinStreamProxy', FailingStreamProxy)
+    api = make_identified_api()
+    monkeypatch.setattr(
+        'components.jellyfin.JellyfinApiClient',
+        Mock(return_value=api))
+    enable_jellyfin(tmp_path)
+    player_ctrl = make_player_ctrl()
+
+    assert configure_jellyfin(player_ctrl) is None
+
+    player_ctrl.register_backend.assert_not_called()
+    api.close.assert_called_once_with()
 
 
 def test_configure_jellyfin_invalid_cache_ttl_falls_back(tmp_path, monkeypatch):

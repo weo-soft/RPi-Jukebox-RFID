@@ -283,12 +283,18 @@ def test_player_plugin_starts_and_stops_the_usb_manager(monkeypatch):
     coordinator = Mock()
     manager = Mock()
     configure_usb = Mock(return_value=manager)
+    cleanup = Mock()
+    jellyfin_backend = SimpleNamespace(stream_proxy=object())
     monkeypatch.setattr(player_plugin, 'player_ctrl', None)
     monkeypatch.setattr(player_plugin, 'usb_storage', None)
     monkeypatch.setattr(player_plugin, 'initialize_mpd_player',
                         Mock(return_value=coordinator))
     monkeypatch.setattr(player_plugin, 'configure_spotify', Mock())
-    monkeypatch.setattr(player_plugin, 'configure_jellyfin', Mock())
+    monkeypatch.setattr(
+        player_plugin, 'configure_jellyfin',
+        Mock(return_value=jellyfin_backend))
+    monkeypatch.setattr(
+        player_plugin, 'start_legacy_queue_cleanup', cleanup)
     monkeypatch.setattr(player_plugin, 'configure_usb_storage', configure_usb)
 
     player_plugin.initialize()
@@ -296,5 +302,25 @@ def test_player_plugin_starts_and_stops_the_usb_manager(monkeypatch):
 
     configure_usb.assert_called_once_with(
         player_plugin.__name__, coordinator)
+    cleanup.assert_called_once_with(jellyfin_backend.stream_proxy)
     manager.stop.assert_called_once_with()
     coordinator.exit.assert_called_once_with()
+
+
+def test_player_plugin_cleans_the_queue_when_mpd_is_unavailable(monkeypatch):
+    monkeypatch.setattr(plugs, 'ALLOW_DIRECT_IMPORTS', True)
+    sys.modules.pop('components.player.plugin', None)
+    player_plugin = importlib.import_module('components.player.plugin')
+    cleanup = Mock()
+    monkeypatch.setattr(player_plugin, 'player_ctrl', None)
+    monkeypatch.setattr(player_plugin, 'usb_storage', None)
+    monkeypatch.setattr(
+        player_plugin, 'initialize_mpd_player',
+        Mock(side_effect=RuntimeError('mpd offline')))
+    monkeypatch.setattr(
+        player_plugin, 'start_legacy_queue_cleanup', cleanup)
+
+    with pytest.raises(RuntimeError, match='mpd offline'):
+        player_plugin.initialize()
+
+    cleanup.assert_called_once_with(None)

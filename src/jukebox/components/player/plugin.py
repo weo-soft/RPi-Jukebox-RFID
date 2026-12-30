@@ -6,6 +6,7 @@ from .mpd_plugin import initialize_mpd_player
 from .spotify_plugin import configure_spotify
 from .usb_storage import configure_usb_storage
 from components.jellyfin import configure_jellyfin
+from components.jellyfin.stream_proxy import start_legacy_queue_cleanup
 
 
 player_ctrl = None
@@ -15,9 +16,15 @@ usb_storage = None
 @plugs.initialize
 def initialize():
     global player_ctrl, usb_storage
-    player_ctrl = initialize_mpd_player(__name__)
+    try:
+        player_ctrl = initialize_mpd_player(__name__)
+    except Exception:
+        start_legacy_queue_cleanup(None)
+        raise
     configure_spotify(player_ctrl)
-    configure_jellyfin(player_ctrl)
+    jellyfin_backend = configure_jellyfin(player_ctrl)
+    start_legacy_queue_cleanup(
+        getattr(jellyfin_backend, 'stream_proxy', None))
     usb_storage = configure_usb_storage(__name__, player_ctrl)
 
 

@@ -12,7 +12,7 @@ import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
-from urllib.parse import urlunsplit
+from urllib.parse import quote, urlunsplit
 
 import requests
 
@@ -269,7 +269,8 @@ class JellyfinApiClient:
     """
 
     def __init__(self, host, username='', password='', *, session=None,
-                 timeout=DEFAULT_TIMEOUT, token_store=None, device_id=None):
+                 timeout=DEFAULT_TIMEOUT, token_store=None, device_id=None,
+                 stream_session_factory=None):
         host = (host or '').strip()
         # A scheme-less host (e.g. "192.168.178.26:8096") is treated as plain
         # HTTP so that requests can build a valid URL.
@@ -285,6 +286,9 @@ class JellyfinApiClient:
         self._device_id = device_id or DEFAULT_DEVICE_ID
         self.timeout = timeout
         self._session = session if session is not None else requests.Session()
+        self._stream_session_factory = (
+            stream_session_factory or requests.Session)
+        self._stream_local = threading.local()
         self._session.headers.update({
             'Content-Type': 'application/json',
             'Authorization': _auth_header(self._device_id),
@@ -518,30 +522,61 @@ class JellyfinApiClient:
     # Playback and cover art
     # ------------------------------------------------------------------
 
-    def get_stream_url(self, item_id: str) -> str:
-        """Build the static HTTP stream URL for an audio item.
+    def _stream_headers(self, range_header=None):
+        headers = {
+            'Authorization': _auth_header(
+                self._device_id, self._access_token),
+        }
+        if range_header:
+            headers['Range'] = range_header
+        return headers
 
-        static=true requests a direct, untranscoded stream that MPD can play.
-        MPD cannot send an Authorization header, so the access token travels
-        in the ApiKey query parameter, which is the documented and
-        OpenAPI-listed spelling. The endpoint does not currently require a
-        token; it is sent so that playback does not depend on that gap and
-        keeps working if the server enforces authorization again. The URL is
-        only pushed into the MPD playlist and must never surface on an RPC or
-        publish channel.
+    def _stream_session(self):
+        session = getattr(self._stream_local, 'session', None)
+        if session is None:
+            session = self._stream_session_factory()
+            self._stream_local.session = session
+        return session
 
-        Unlike a pure URL builder this method performs I/O on the first call
-        after a cold start: it authenticates lazily and therefore raises
-        JellyfinAuthError or requests.RequestException. Callers must invoke it
-        inside an error-guarded block, so that an unreachable server or
-        rejected credentials degrade to a logged error instead of propagating
-        out of the playback path.
+    def open_stream(self, item_id: str, *, range_header=None):
+        """Open a streamed GET response for an audio item.
+
+        The returned response is streamed, so callers must close it. Every
+        thread uses its own request session; the access token stays in the
+        client and never appears in a URL or log message.
         """
         self._ensure_auth()
-        return (
-            f'{self.host}/Audio/{item_id}/stream'
-            f'?static=true&ApiKey={self._access_token}'
+        url = (
+            f'{self.host}/Audio/{quote(item_id, safe="")}/stream'
+            '?static=true')
+        session = self._stream_session()
+        rejected_token = self._access_token
+        response = session.get(
+            url,
+            headers=self._stream_headers(range_header),
+            stream=True,
+            timeout=self.timeout,
         )
+        if response.status_code == 401 and self._refresh_auth(rejected_token):
+            first_response = response
+            response = session.get(
+                url,
+                headers=self._stream_headers(range_header),
+                stream=True,
+                timeout=self.timeout,
+            )
+            first_response.close()
+        return response
+
+    def close_stream_session(self):
+        """Close the streaming session belonging to the calling thread."""
+        session = getattr(self._stream_local, 'session', None)
+        if session is None:
+            return
+        try:
+            session.close()
+        finally:
+            self._stream_local.session = None
 
     def get_coverart(self, item_id: str, max_size: int = 300) -> CoverImage:
         """Download the primary cover image of an item."""

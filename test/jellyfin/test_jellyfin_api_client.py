@@ -65,6 +65,39 @@ class FakeSession:
         self.calls.append(('CLOSE', None, None, None))
 
 
+class FakeStreamResponse:
+    def __init__(self, status=200, headers=None, chunks=()):
+        self.status_code = status
+        self.headers = headers or {}
+        self._chunks = list(chunks)
+        self.closed = False
+
+    def iter_content(self, chunk_size=1):
+        yield from self._chunks
+
+    def close(self):
+        self.closed = True
+
+
+class FakeStreamSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+        self.closed = False
+
+    def get(self, url, headers=None, stream=False, timeout=None):
+        self.calls.append({
+            'url': url,
+            'headers': headers or {},
+            'stream': stream,
+            'timeout': timeout,
+        })
+        return self.responses.pop(0)
+
+    def close(self):
+        self.closed = True
+
+
 class LoginCountingSession(FakeSession):
     """Answer logins and catalog queries; count the login requests."""
 
@@ -603,22 +636,90 @@ def test_request_exception_propagates_from_catalog(make_client):
 # ----------------------------------------------------------------------
 
 
-def test_get_stream_url(make_client):
-    client = make_client(FakeSession([]))
+def test_open_stream_uses_a_signed_local_stream_request(token_store):
+    stream_session = FakeStreamSession([FakeStreamResponse(
+        headers={'Content-Type': 'audio/mpeg'}, chunks=[b'audio'])])
 
-    url = client.get_stream_url('track-1')
-
-    assert url == (
-        f'{HOST}/Audio/track-1/stream?static=true&ApiKey={USER_TOKEN}'
+    client = JellyfinApiClient(
+        HOST, username=USERNAME, password=PASSWORD,
+        session=FakeSession([]),
+        token_store=token_store,
+        stream_session_factory=lambda: stream_session,
     )
-    assert 'api_key=' not in url
+
+    response = client.open_stream('track-1', range_header='bytes=0-3')
+
+    assert response.status_code == 200
+    request = stream_session.calls[0]
+    assert request['url'] == f'{HOST}/Audio/track-1/stream?static=true'
+    assert 'ApiKey' not in request['url']
+    assert request['headers']['Range'] == 'bytes=0-3'
+    assert f'Token="{USER_TOKEN}"' in request['headers']['Authorization']
+    assert request['stream'] is True
+    client.close_stream_session()
+    assert stream_session.closed
 
 
-def test_get_stream_url_without_credentials_raises():
+def test_open_stream_without_credentials_raises():
     client = JellyfinApiClient(HOST, session=FakeSession([]))
 
     with pytest.raises(JellyfinAuthError):
-        client.get_stream_url('track-1')
+        client.open_stream('track-1')
+
+
+def test_open_stream_relogs_in_after_an_expired_token(token_store):
+    login_session = FakeSession([
+        FakeResponse({'AccessToken': 'renewed-token', 'User': {'Id': USER_ID}}),
+    ])
+    expired = FakeStreamResponse(status=401)
+    stream_session = FakeStreamSession([
+        expired,
+        FakeStreamResponse(headers={'Content-Type': 'audio/mpeg'}),
+    ])
+    client = JellyfinApiClient(
+        HOST, username=USERNAME, password=PASSWORD,
+        session=login_session,
+        token_store=token_store,
+        stream_session_factory=lambda: stream_session,
+    )
+
+    response = client.open_stream('track-1')
+
+    assert response.status_code == 200
+    assert expired.closed
+    assert len(stream_session.calls) == 2
+    assert 'Token="renewed-token"' in (
+        stream_session.calls[1]['headers']['Authorization'])
+    assert login_session.calls[0][0] == 'POST'
+
+
+def test_open_stream_uses_one_session_per_thread(token_store):
+    sessions = []
+    lock = threading.Lock()
+
+    def factory():
+        with lock:
+            session = FakeStreamSession([FakeStreamResponse()])
+            sessions.append(session)
+            return session
+
+    client = JellyfinApiClient(
+        HOST, username=USERNAME, password=PASSWORD,
+        session=FakeSession([]),
+        token_store=token_store,
+        stream_session_factory=factory,
+    )
+    threads = [
+        threading.Thread(target=lambda: client.open_stream('track-1'))
+        for _ in range(2)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+
+    assert len(sessions) == 2
+    assert all(len(session.calls) == 1 for session in sessions)
 
 
 def test_get_coverart_bytes(make_client):
