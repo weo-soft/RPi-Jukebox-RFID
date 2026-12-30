@@ -1,4 +1,5 @@
 import hashlib
+import json
 import logging
 import sqlite3
 import threading
@@ -152,7 +153,8 @@ def make_watchdog_backend():
 
 def make_backend(api=None, mpd=None, cache_ttl=300.0, catalog_store=None,
                  cover_cache=None, cover_max_size=300,
-                 stream_proxy=FAKE_STREAM_PROXY):
+                 stream_proxy=FAKE_STREAM_PROXY,
+                 playback_state_file=None):
     with patch('jukebox.multitimer.GenericEndlessTimerClass', FakeTimer):
         backend = JellyfinBackend(
             api if api is not None else make_api(),
@@ -162,6 +164,7 @@ def make_backend(api=None, mpd=None, cache_ttl=300.0, catalog_store=None,
             cover_cache=cover_cache,
             cover_max_size=cover_max_size,
             stream_proxy=stream_proxy,
+            playback_state_file=playback_state_file,
         )
     return backend
 
@@ -1406,6 +1409,53 @@ def test_restore_waits_for_the_legacy_queue_migration(monkeypatch):
 
     mpd.mpd_status['file'] = STREAM_URL.format(item_id='track-1')
     assert adopted.wait(5.0)
+
+
+@pytest.mark.parametrize(
+    ('marker', 'locked'),
+    [
+        ('stopped', True),
+        ('playing', False),
+        (None, False),
+    ],
+)
+def test_restore_uses_the_persisted_playback_state(
+        tmp_path, monkeypatch, marker, locked):
+    monkeypatch.setattr(jellyfin_backend, 'RESTORE_POLL_INTERVAL', 0.01)
+    api = make_api()
+    mpd = make_mpd()
+    mpd.mpd_status = {
+        'file': STREAM_URL.format(item_id='track-1'),
+        'state': 'stop',
+        'song': '2',
+    }
+    state_file = tmp_path / 'playback_state.json'
+    if marker is not None:
+        state_file.write_text(
+            json.dumps({'state': marker}), encoding='utf-8')
+    backend = make_backend(api, mpd, playback_state_file=state_file)
+    adopted = threading.Event()
+
+    backend.start_restore(adopted.set)
+
+    assert adopted.wait(5.0)
+    assert backend._watchdog_locked is locked
+
+
+def test_stop_and_play_persist_the_playback_state(tmp_path):
+    state_file = tmp_path / 'playback_state.json'
+    backend = make_backend(playback_state_file=state_file)
+
+    backend.stop()
+
+    assert json.loads(state_file.read_text(encoding='utf-8')) == {
+        'state': 'stopped'}
+    assert state_file.stat().st_mode & 0o777 == 0o600
+
+    backend.play()
+
+    assert json.loads(state_file.read_text(encoding='utf-8')) == {
+        'state': 'playing'}
 
 
 def test_restore_does_not_claim_playback_started_in_this_process(

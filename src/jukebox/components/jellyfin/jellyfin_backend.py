@@ -5,10 +5,14 @@ audio transport and the coordinator's transport controls to the injected MPD
 backend.
 """
 
+import json
 import logging
+import os
 import queue
 import threading
 import time
+import tempfile
+from pathlib import Path
 
 import jukebox.multitimer as multitimer
 import jukebox.publishing as publishing
@@ -19,6 +23,11 @@ from .stream_proxy import legacy_stream_item_id
 
 ALBUM_URI_PREFIX = 'service:jellyfin:album:'
 TRACK_URI_PREFIX = 'service:jellyfin:track:'
+
+#: File that records whether the latest Jellyfin playback action was an
+#: explicit stop. The state survives a daemon restart so that an explicit
+#: stop is not mistaken for a failed stream start by the restore logic.
+PLAYBACK_STATE_FILENAME = 'playback_state.json'
 
 #: Albums fetched per catalog page while building the cache. Keeps every
 #: request bounded so large libraries cannot exhaust the request timeout.
@@ -80,13 +89,23 @@ class JellyfinBackend:
     """Duck-typed player backend exposing a Jellyfin catalog and MPD playback."""
 
     def __init__(self, api, mpd, cache_ttl=300.0, catalog_store=None,
-                 cover_cache=None, cover_max_size=300, stream_proxy=None):
+                 cover_cache=None, cover_max_size=300, stream_proxy=None,
+                 playback_state_file=None):
         self._api = api
         self._mpd = mpd
         self._catalog_store = catalog_store
         self._cover_cache = cover_cache
         self._cover_max_size = int(cover_max_size or 300)
         self._stream_proxy = stream_proxy
+        catalog_path = getattr(catalog_store, 'path', None)
+        if (playback_state_file is None
+                and isinstance(catalog_path, (str, os.PathLike))):
+            playback_state_file = Path(catalog_path).with_name(
+                PLAYBACK_STATE_FILENAME)
+        self._playback_state_file = (
+            Path(playback_state_file).expanduser()
+            if playback_state_file is not None else None)
+        self._playback_state_lock = threading.Lock()
         self._watchdog_clock = time.monotonic
         self._watchdog_key = None
         self._watchdog_attempts = 0
@@ -150,6 +169,60 @@ class JellyfinBackend:
     def stream_proxy(self):
         """Return the stream proxy used by this backend, if any."""
         return self._stream_proxy
+
+    def _read_playback_state(self):
+        path = self._playback_state_file
+        if path is None:
+            return None
+        try:
+            with path.open(encoding='utf-8') as stream:
+                data = json.load(stream)
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as error:
+            logger.warning(
+                "Could not read the Jellyfin playback state: %s", error)
+            return None
+        if not isinstance(data, dict):
+            return None
+        return data.get('state')
+
+    def _write_playback_state(self, state):
+        path = self._playback_state_file
+        if path is None:
+            return
+        with self._playback_state_lock:
+            temporary_name = None
+            descriptor = None
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                descriptor, temporary_name = tempfile.mkstemp(
+                    prefix='.' + path.name + '.', dir=path.parent)
+                os.fchmod(descriptor, 0o600)
+                with os.fdopen(
+                        descriptor, 'w', encoding='utf-8') as stream:
+                    descriptor = None
+                    json.dump({'state': state}, stream)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary_name, path)
+                temporary_name = None
+                os.chmod(path, 0o600)
+            except OSError as error:
+                logger.warning(
+                    "Could not persist the Jellyfin playback state: %s",
+                    error)
+            finally:
+                if descriptor is not None:
+                    try:
+                        os.close(descriptor)
+                    except OSError:
+                        pass
+                if temporary_name is not None:
+                    try:
+                        os.unlink(temporary_name)
+                    except OSError:
+                        pass
 
     def exit(self):
         """Stop the stream proxy, the status poller and the HTTP session."""
@@ -637,6 +710,13 @@ class JellyfinBackend:
                 # URLs; claim the playback after that migration.
                 return None
             return False
+        status = getattr(self._mpd, 'mpd_status', None)
+        state = status.get('state') if isinstance(status, dict) else None
+        if (state not in ('play', 'pause')
+                and self._read_playback_state() == 'stopped'):
+            self._lock_watchdog()
+        else:
+            self._write_playback_state('playing')
         logger.info("Claiming the Jellyfin stream MPD restored after a restart")
         return True
 
@@ -826,6 +906,7 @@ class JellyfinBackend:
     def _reset_watchdog(self):
         self._reset_watchdog_entry()
         self._watchdog_locked = False
+        self._write_playback_state('playing')
 
     def _lock_watchdog(self):
         self._watchdog_locked = True
@@ -1052,6 +1133,7 @@ class JellyfinBackend:
 
     def stop(self):
         self._lock_watchdog()
+        self._write_playback_state('stopped')
         return self._mpd.stop()
 
     def play(self, pos=None):
