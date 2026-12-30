@@ -90,13 +90,14 @@ class JellyfinBackend:
 
     def __init__(self, api, mpd, cache_ttl=300.0, catalog_store=None,
                  cover_cache=None, cover_max_size=300, stream_proxy=None,
-                 playback_state_file=None):
+                 playback_state_file=None, offline=None):
         self._api = api
         self._mpd = mpd
         self._catalog_store = catalog_store
         self._cover_cache = cover_cache
         self._cover_max_size = int(cover_max_size or 300)
         self._stream_proxy = stream_proxy
+        self._offline = offline
         catalog_path = getattr(catalog_store, 'path', None)
         if (playback_state_file is None
                 and isinstance(catalog_path, (str, os.PathLike))):
@@ -257,21 +258,52 @@ class JellyfinBackend:
         if content_types is not None and 'album' not in content_types:
             return []
         items = []
-        for album in self._get_cached_albums():
+        for album in self._all_albums():
             album_id = album.get('Id')
             if not album_id:
                 continue
             cover = self._peek_album_cover(
                 album_id, self._primary_image_tag(album))
-            items.append({
+            item = {
                 'provider': 'jellyfin',
                 'content_type': 'album',
                 'content_uri': f'{ALBUM_URI_PREFIX}{album_id}',
                 'albumartist': album.get('AlbumArtist', ''),
                 'album': album.get('Name', ''),
                 'cover_url': cover.url if cover.state == 'ready' else None,
-            })
+            }
+            item.update(self._album_offline_fields(album_id))
+            items.append(item)
         return items
+
+    def _all_albums(self):
+        albums = list(self._get_cached_albums())
+        if self._offline is not None:
+            known = {
+                str(album.get('Id')) for album in albums
+                if isinstance(album, dict) and album.get('Id')}
+            for album in self._offline.offline_album_metadata():
+                if not isinstance(album, dict) or not album.get('Id'):
+                    continue
+                if str(album['Id']) in known:
+                    continue
+                known.add(str(album['Id']))
+                albums.append(album)
+        return albums
+
+    def _album_offline_fields(self, album_id):
+        if self._offline is None:
+            return {}
+        return self._offline.album_offline_fields(album_id)
+
+    def _track_offline_fields(self, track_id, item=None):
+        if self._offline is None:
+            return {}
+        can_download = None
+        if isinstance(item, dict) and isinstance(
+                item.get('CanDownload'), bool):
+            can_download = item['CanDownload']
+        return self._offline.track_offline_fields(track_id, can_download)
 
     def list_albums(self):
         """Return the album catalog for the legacy album command."""
@@ -341,7 +373,16 @@ class JellyfinBackend:
         return tags
 
     def _album_image_tag(self, album_id):
-        return self._album_image_tags.get(str(album_id), '')
+        tag = self._album_image_tags.get(str(album_id), '')
+        if tag or self._offline is None:
+            return tag
+        album = self._offline.get_album(album_id)
+        if album is None:
+            return ''
+        tags = (album.get('metadata') or {}).get('ImageTags')
+        if isinstance(tags, dict):
+            return str(tags.get('Primary') or '')
+        return ''
 
     def _prune_album_covers(self, albums):
         if self._cover_cache is None:
@@ -455,7 +496,7 @@ class JellyfinBackend:
         """Resolve an album item id from the cached catalog by name/artist."""
         if not album:
             return None
-        for candidate in self._get_cached_albums():
+        for candidate in self._all_albums():
             if candidate.get('Name') != album:
                 continue
             if not albumartist:
@@ -475,16 +516,33 @@ class JellyfinBackend:
                     or self._find_album_id(albumartist, album))
         if album_id is None:
             return []
+        if (self._offline is not None
+                and self._offline.album_is_complete(album_id)):
+            return [
+                self._track_metadata(track)
+                for track in self._offline.offline_track_metadata(album_id)
+                if track.get('Id')
+            ]
         try:
             tracks = self._api.get_album_children(album_id)
         except Exception as error:
-            logger.error("Jellyfin song list failed: %s", error)
-            return []
+            tracks = self._offline_track_list(album_id, error)
         return [
             self._track_metadata(track)
             for track in tracks
             if track.get('Id')
         ]
+
+    def _offline_track_list(self, album_id, error=None):
+        if self._offline is None:
+            if error is not None:
+                logger.error("Jellyfin song list failed: %s", error)
+            return []
+        if error is not None:
+            logger.warning(
+                "Jellyfin server unreachable; serving offline tracks of "
+                "album '%s': %s", album_id, error)
+        return self._offline.offline_track_metadata(album_id)
 
     def get_song_by_url(self, song_url, provider=None):
         track_id = component_id_from_uri(song_url)
@@ -493,15 +551,21 @@ class JellyfinBackend:
         try:
             item = self._api.get_item(track_id)
         except Exception as error:
-            logger.error("Jellyfin get_song_by_url failed: %s", error)
-            return []
+            logger.warning(
+                "Jellyfin get_song_by_url failed; using offline metadata: %s",
+                error)
+            item = self._offline_item(track_id)
+        if (not item or item.get('Type') != 'Audio'):
+            offline = self._offline_item(track_id)
+            if offline is not None:
+                item = offline
         if not item or item.get('Type') != 'Audio':
             return []
         return [self._track_metadata(item)]
 
     def _track_metadata(self, item):
         """Return a unified track dict from a Jellyfin Audio item."""
-        return {
+        metadata = {
             'provider': 'jellyfin',
             'album': item.get('Album', ''),
             'artist': ', '.join(item.get('Artists') or []),
@@ -511,6 +575,18 @@ class JellyfinBackend:
             'duration': (item.get('RunTimeTicks') or 0) // 10_000_000,
             'cover_url': None,
         }
+        metadata.update(self._track_offline_fields(str(item.get('Id', '')),
+                                                   item))
+        return metadata
+
+    def _offline_item(self, track_id):
+        if self._offline is None:
+            return None
+        track = self._offline.get_track(track_id)
+        if track is None:
+            return None
+        metadata = track.get('metadata')
+        return dict(metadata) if isinstance(metadata, dict) else None
 
     def _stream_url_for_item(self, item_id):
         if self._stream_proxy is None:
@@ -542,38 +618,104 @@ class JellyfinBackend:
         if album_id is None:
             logger.warning("Jellyfin album not found: '%s' by '%s'", album, albumartist)
             return
+        tracks, server_reachable = self._album_track_list(album_id)
+        return self._play_album_tracks(tracks, server_reachable)
+
+    def _album_track_list(self, album_id):
+        if (self._offline is not None
+                and self._offline.album_is_complete(album_id)):
+            return self._offline.offline_track_metadata(album_id), False
         try:
-            tracks = self._api.get_album_children(album_id)
-            stream_to_track = {
-                self._stream_url_for_item(track['Id']): self._track_info(track)
-                for track in tracks
-                if track.get('Id')
-            }
+            tracks = self._api.get_album_children(album_id) or []
+            return tracks, True
         except Exception as error:
-            logger.error("Jellyfin play_album failed: %s", error)
-            return
+            if self._offline is None:
+                logger.error("Jellyfin play_album failed: %s", error)
+                return [], False
+            logger.warning(
+                "Jellyfin server unreachable; using offline tracks of album "
+                "'%s': %s", album_id, error)
+            return self._offline.offline_track_metadata(album_id), False
+
+    def _play_album_tracks(self, tracks, server_reachable):
+        stream_to_track, skipped = self._queue_stream_map(
+            tracks, server_reachable)
+        if skipped:
+            logger.warning(
+                "Skipped %d Jellyfin track(s) that are neither available "
+                "offline nor reachable on the server", len(skipped))
+        if not stream_to_track:
+            logger.warning(
+                "No playable Jellyfin track in this album; nothing queued")
+            return {'played': 0, 'skipped': skipped}
         self._play_streams(list(stream_to_track), stream_to_track)
+        return {'played': len(stream_to_track), 'skipped': skipped}
+
+    def _queue_stream_map(self, tracks, server_reachable):
+        stream_to_track = {}
+        skipped = []
+        for track in tracks or []:
+            if not isinstance(track, dict) or not track.get('Id'):
+                continue
+            track_id = str(track['Id'])
+            local_available = (
+                self._offline is not None
+                and self._offline.local_file(track_id) is not None)
+            if not local_available and not server_reachable:
+                skipped.append(track_id)
+                continue
+            try:
+                stream_url = self._stream_url_for_item(track_id)
+            except Exception as error:
+                logger.error(
+                    "Could not create the stream URL for track '%s': %s",
+                    track_id, error)
+                skipped.append(track_id)
+                continue
+            stream_to_track[stream_url] = self._track_info(track)
+        return stream_to_track, skipped
 
     def play_single(self, song_url, provider=None):
         self._reset_watchdog()
         track_id = component_id_from_uri(song_url)
         if track_id is None:
             logger.warning("Invalid Jellyfin track URI: '%s'", song_url)
-            return
-        try:
-            item = self._api.get_item(track_id)
-        except Exception as error:
-            logger.error("Jellyfin play_single failed: %s", error)
-            return
-        if not item:
+            return {
+                'error': 'invalid_track_uri',
+                'message': f'Invalid Jellyfin track URI: {song_url}',
+            }
+        offline_item = self._offline_item(track_id)
+        offline_playable = (
+            offline_item is not None
+            and self._offline.local_file(track_id) is not None)
+        server_reachable = False
+        if offline_playable:
+            item = offline_item
+        else:
+            try:
+                item = self._api.get_item(track_id)
+                server_reachable = bool(item)
+            except Exception as error:
+                logger.warning(
+                    "Jellyfin play_single failed; using offline metadata: %s",
+                    error)
+                item = offline_item
+        if not item or (not offline_playable and not server_reachable):
             logger.warning("Jellyfin track not found: '%s'", song_url)
-            return
+            return {
+                'error': 'track_unavailable',
+                'message': f'Jellyfin track is not available: {song_url}',
+            }
         try:
             stream_url = self._stream_url_for_item(track_id)
         except Exception as error:
             logger.error("Jellyfin play_single failed: %s", error)
-            return
+            return {
+                'error': 'stream_unavailable',
+                'message': f'Could not create the stream URL: {error}',
+            }
         self._play_streams([stream_url], {stream_url: self._track_info(item)})
+        return {'played': 1, 'skipped': []}
 
     def play_folder(self, folder, recursive=False):
         """Play an album or single-track URI supplied by a card swipe."""
@@ -766,7 +908,9 @@ class JellyfinBackend:
         while True:
             item_id = self._track_resolve_queue.get()
             try:
-                item = self._api.get_item(item_id)
+                item = self._offline_item(item_id)
+                if item is None:
+                    item = self._api.get_item(item_id)
                 if not isinstance(item, dict) or not item.get('Id'):
                     raise ValueError('server returned no metadata')
                 self._remember_track(self._track_info(item))

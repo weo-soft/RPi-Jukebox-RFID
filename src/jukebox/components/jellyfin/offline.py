@@ -266,6 +266,14 @@ def _album_state(tracks):
     return 'none'
 
 
+def _album_metadata_track_ids(album):
+    metadata = (album or {}).get('metadata') or album or {}
+    track_ids = metadata.get('OfflineTrackIds')
+    if isinstance(track_ids, list):
+        return [str(track_id) for track_id in track_ids if track_id]
+    return None
+
+
 class JellyfinOffline:
     """Persistent offline download service of the Jellyfin backend."""
 
@@ -571,7 +579,16 @@ class JellyfinOffline:
     def album_state(self, album_id):
         """Return the aggregated offline state of an album."""
         tracks = self.list_tracks(album_id=album_id)
-        return _album_state(tracks)
+        state = _album_state(tracks)
+        album = self.get_album(album_id)
+        expected_ids = _album_metadata_track_ids(album)
+        if expected_ids:
+            playable = {
+                track['track_id'] for track in tracks
+                if track['state'] in PLAYABLE_STATES}
+            if any(track_id not in playable for track_id in expected_ids):
+                return 'partial' if state in ('complete', 'stale') else state
+        return state
 
     def album_offline_fields(self, album_id, can_download=None):
         """Return the additive offline fields of a library album."""
@@ -586,7 +603,7 @@ class JellyfinOffline:
                 except OSError:
                     continue
         return {
-            'offline_state': _album_state(tracks),
+            'offline_state': self.album_state(album_id),
             'offline_bytes': used,
             'can_download': (
                 self._can_download if can_download is None
@@ -637,10 +654,20 @@ class JellyfinOffline:
         tracks = self.list_tracks(album_id=album_id)
         if not tracks:
             return False
-        return all(
-            track['state'] in PLAYABLE_STATES
-            and self.local_file(track['track_id']) is not None
-            for track in tracks)
+        album = self.get_album(album_id)
+        expected_ids = _album_metadata_track_ids(album)
+        if not expected_ids:
+            return False
+        playable = {
+            track['track_id'] for track in tracks
+            if track['state'] in PLAYABLE_STATES
+            and self.local_file(track['track_id']) is not None}
+        return all(track_id in playable for track_id in expected_ids)
+
+    @property
+    def can_download(self):
+        """Return the cached download permission of the current user."""
+        return self._can_download
 
     # ------------------------------------------------------------------
     # Storage target handling
@@ -1494,6 +1521,9 @@ class JellyfinOffline:
                 f'Could not load album {album_id}: {error}',
                 'album_unavailable')
         metadata = self._album_metadata(album_id, children)
+        metadata['OfflineTrackIds'] = [
+            str(child['Id']) for child in children
+            if isinstance(child, dict) and child.get('Id')]
         albums.append((album_id, metadata))
         for child in children:
             if isinstance(child, dict) and child.get('Id'):
