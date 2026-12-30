@@ -3,6 +3,8 @@
 # Sole (!) exception is in playermpd.mpd_conf
 system:
   box_name: Jukebox
+secrets:
+  path: ../../shared/secrets
 modules:
   named:
     # Do not change the order!
