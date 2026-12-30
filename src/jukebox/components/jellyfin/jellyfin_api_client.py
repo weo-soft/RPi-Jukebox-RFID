@@ -10,6 +10,7 @@ user only ever sees the content that user is allowed to access.
 
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 from urllib.parse import urlunsplit
 
@@ -165,36 +166,91 @@ def expand_jellyfin_host(host):
     return candidates
 
 
-def probe_jellyfin_host(candidates, timeout=3.0, session=None):
+def _probe_jellyfin_candidate(candidate, session, timeout, owns_session):
+    try:
+        try:
+            response = session.get(
+                f'{candidate}/System/Info/Public', timeout=timeout)
+        except requests.RequestException:
+            return None
+        if not response.ok:
+            return None
+        try:
+            info = response.json()
+        except ValueError:
+            return None
+        if isinstance(info, dict) and 'Version' in info:
+            return candidate
+        return None
+    finally:
+        if owns_session:
+            session.close()
+
+
+def _probe_jellyfin_sequential(candidates, timeout, session):
+    for candidate in candidates:
+        found = _probe_jellyfin_candidate(
+            candidate, session, timeout, False)
+        if found:
+            return found
+    return None
+
+
+def _probe_jellyfin_parallel(candidates, timeout, session_factory,
+                             max_workers):
+    def run(candidate):
+        if session_factory is not None:
+            return _probe_jellyfin_candidate(
+                candidate, session_factory(), timeout, False)
+        return _probe_jellyfin_candidate(
+            candidate, requests.Session(), timeout, True)
+
+    workers = min(max(1, max_workers), len(candidates))
+    if workers == 1:
+        for candidate in candidates:
+            found = run(candidate)
+            if found:
+                return found
+        return None
+
+    executor = ThreadPoolExecutor(
+        max_workers=workers, thread_name_prefix='jellyfin-probe')
+    futures = []
+    try:
+        futures = [executor.submit(run, candidate)
+                   for candidate in candidates]
+        for future in futures:
+            found = future.result()
+            if found is not None:
+                return found
+        return None
+    finally:
+        for future in futures:
+            future.cancel()
+        executor.shutdown(wait=False, cancel_futures=True)
+
+
+def probe_jellyfin_host(candidates, timeout=3.0, session=None,
+                        session_factory=None, max_workers=4):
     """Return the first candidate URL that answers as a Jellyfin server.
 
     Each candidate is queried at its public ``/System/Info/Public`` endpoint
     (no authentication required); a JSON payload carrying a ``Version``
-    field marks a reachable Jellyfin server. Returns ``None`` when no
-    candidate responds. When ``session`` is omitted a short-lived session
-    is created and closed again.
+    field marks a reachable Jellyfin server. Up to four candidates are probed
+    in parallel and the first successful candidate in the input order wins.
+
+    When ``session`` is given, it is used sequentially (tests and callers that
+    supply a single session). Without it, every worker creates and closes its
+    own session. ``session_factory`` is an optional test hook that returns one
+    session per worker.
     """
-    owns_session = session is None
-    session = session if session is not None else requests.Session()
-    try:
-        for candidate in candidates:
-            try:
-                response = session.get(
-                    f'{candidate}/System/Info/Public', timeout=timeout)
-            except requests.RequestException:
-                continue
-            if not response.ok:
-                continue
-            try:
-                info = response.json()
-            except ValueError:
-                continue
-            if isinstance(info, dict) and 'Version' in info:
-                return candidate
-    finally:
-        if owns_session:
-            session.close()
-    return None
+    candidates = list(candidates)
+    if not candidates:
+        return None
+    if session is not None:
+        return _probe_jellyfin_sequential(candidates, timeout, session)
+    return _probe_jellyfin_parallel(
+        candidates, timeout, session_factory, max_workers)
 
 
 class JellyfinApiClient:
@@ -233,7 +289,8 @@ class JellyfinApiClient:
             'Authorization': _auth_header(self._device_id),
         })
         if token_store is not None:
-            token, user_id = token_store.load(self.username, self._device_id)
+            token, user_id = token_store.load(
+                self.username, self._device_id, self.host)
             if token:
                 # A stored token keeps the device entry and the previously
                 # queued stream URLs valid and skips the login round trip. It
@@ -291,7 +348,7 @@ class JellyfinApiClient:
         if self._token_store is not None:
             try:
                 self._token_store.save(
-                    token, user_id, self.username, self._device_id)
+                    token, user_id, self.username, self._device_id, self.host)
             except OSError as error:
                 # The login itself succeeded. Failing to persist the token
                 # only costs a second login after the next restart, so it must

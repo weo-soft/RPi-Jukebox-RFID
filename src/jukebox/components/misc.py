@@ -166,17 +166,20 @@ def get_jellyfin_settings() -> dict:
     carries ``has_password``, so the UI can indicate that a password is
     stored without ever revealing it.
     """
+    from components.jellyfin import credentials
+
+    password = credentials.load_password(cfg)
     settings = {}
     for key, default in JELLYFIN_SETTINGS_DEFAULTS.items():
-        value = cfg.setndefault('players', 'jellyfin', key, value=default)
         if key in JELLYFIN_SECRET_KEYS:
-            settings[f'has_{key}'] = bool(value)
+            settings[f'has_{key}'] = bool(password)
         else:
-            settings[key] = value
+            settings[key] = cfg.setndefault(
+                'players', 'jellyfin', key, value=default)
     return settings
 
 
-def _jellyfin_merged(settings):
+def _jellyfin_merged(settings, current_password):
     """Merge submitted settings with the stored ones and validate them.
 
     Secret values are only replaced by a new non-empty value; an empty or
@@ -193,12 +196,12 @@ def _jellyfin_merged(settings):
 
     merged = {}
     for key in JELLYFIN_SETTINGS_DEFAULTS:
-        current = cfg.getn(
-            'players', 'jellyfin', key,
-            default=JELLYFIN_SETTINGS_DEFAULTS[key])
         if key in JELLYFIN_SECRET_KEYS:
-            merged[key] = settings.get(key) or current
+            merged[key] = settings.get(key) or current_password
         else:
+            current = cfg.getn(
+                'players', 'jellyfin', key,
+                default=JELLYFIN_SETTINGS_DEFAULTS[key])
             merged[key] = settings.get(key, current)
 
     for key in JELLYFIN_NUMERIC_KEYS:
@@ -234,9 +237,17 @@ def set_jellyfin_settings(settings={}) -> dict:
     is validated like ``configure_jellyfin`` and persisted to
     ``jukebox.yaml``.
     """
-    merged = _jellyfin_merged(settings)
+    from components.jellyfin import credentials
+
+    current_password = credentials.load_password(cfg)
+    merged = _jellyfin_merged(settings, current_password)
     _validate_jellyfin_enabled(merged)
+    new_password = settings.get('password') if isinstance(settings, dict) else None
+    if new_password:
+        credentials.store_password(cfg, new_password, current_password)
     for key, value in merged.items():
+        if key in JELLYFIN_SECRET_KEYS:
+            continue
         cfg.setn('players', 'jellyfin', key, value=value)
     if cfg.loaded_from is not None:
         cfg.save(only_if_changed=True)

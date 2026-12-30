@@ -8,6 +8,7 @@ import jukebox.cfghandler
 from .jellyfin_api_client import DEFAULT_TIMEOUT, JellyfinApiClient
 from .jellyfin_backend import JellyfinBackend
 from .jellyfin_token_store import JellyfinTokenStore
+from .credentials import load_password
 
 
 logger = logging.getLogger('jb.player.jellyfin')
@@ -72,7 +73,7 @@ def configure_jellyfin(player_ctrl):
     enabled = cfg.setndefault('players', 'jellyfin', 'enabled', value=False)
     host = cfg.setndefault('players', 'jellyfin', 'host', value='')
     username = cfg.setndefault('players', 'jellyfin', 'username', value='')
-    password = cfg.setndefault('players', 'jellyfin', 'password', value='')
+    password = load_password(cfg)
     token_file = cfg.setndefault(
         'players', 'jellyfin', 'token_file',
         value='../../shared/settings/jellyfin_token.json')

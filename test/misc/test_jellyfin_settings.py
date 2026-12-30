@@ -18,9 +18,16 @@ import components.misc as misc  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def empty_config():
+def empty_config(tmp_path):
     cfg = cfghandler.get_handler('jukebox')
-    cfg.config_dict({})
+    cfg.config_dict({
+        'secrets': {'path': str(tmp_path / 'secrets')},
+        'players': {
+            'jellyfin': {
+                'token_file': str(tmp_path / 'jellyfin_token.json'),
+            },
+        },
+    })
     yield
     cfg.config_dict({})
 
@@ -68,19 +75,65 @@ def test_set_jellyfin_settings_updates_values():
     assert 'password' not in settings
 
 
-def test_set_jellyfin_settings_empty_secret_keeps_stored_value():
-    cfg = cfghandler.get_handler('jukebox')
-    cfg.setn('players', 'jellyfin', 'password', value='stored-pw')
+def test_set_jellyfin_settings_empty_secret_keeps_stored_value(tmp_path):
+    from jukebox.secretstore import SecretStore
+
+    store = SecretStore('jellyfin', tmp_path / 'secrets')
+    store.set('password', 'stored-pw')
 
     # An empty secret must not clear the stored value.
     misc.set_jellyfin_settings({'password': ''})
     assert misc.get_jellyfin_settings()['has_password'] is True
-    assert cfg.getn('players', 'jellyfin', 'password') == 'stored-pw'
+    assert store.get('password') == 'stored-pw'
 
     # A new non-empty value overwrites the stored secret.
     misc.set_jellyfin_settings({'password': 'new-pw'})
     assert misc.get_jellyfin_settings()['has_password'] is True
-    assert cfg.getn('players', 'jellyfin', 'password') == 'new-pw'
+    assert store.get('password') == 'new-pw'
+
+
+def test_set_jellyfin_settings_moves_password_out_of_yaml(tmp_path):
+    cfg = cfghandler.get_handler('jukebox')
+    cfg.setn('players', 'jellyfin', 'password', value='legacy-pw')
+
+    misc.set_jellyfin_settings({'password': ''})
+
+    assert cfg.getn('players', 'jellyfin', 'password') is None
+    assert misc.get_jellyfin_settings()['has_password'] is True
+
+
+def test_password_change_clears_the_stored_token(tmp_path):
+    from components.jellyfin.jellyfin_token_store import JellyfinTokenStore
+    from jukebox.secretstore import SecretStore
+
+    host = 'http://jellyfin.local:8096'
+    SecretStore('jellyfin', tmp_path / 'secrets').set(
+        'password', 'stored-pw')
+    token_store = JellyfinTokenStore(tmp_path / 'jellyfin_token.json')
+    device_id = token_store.device_id()
+    token_store.save('token', 'user-id', 'user', device_id, host)
+
+    misc.set_jellyfin_settings({'password': 'new-pw'})
+
+    assert token_store.load('user', device_id, host) == (None, None)
+    assert token_store.device_id() == device_id
+
+
+def test_empty_password_keeps_the_stored_token(tmp_path):
+    from components.jellyfin.jellyfin_token_store import JellyfinTokenStore
+    from jukebox.secretstore import SecretStore
+
+    host = 'http://jellyfin.local:8096'
+    SecretStore('jellyfin', tmp_path / 'secrets').set(
+        'password', 'stored-pw')
+    token_store = JellyfinTokenStore(tmp_path / 'jellyfin_token.json')
+    device_id = token_store.device_id()
+    token_store.save('token', 'user-id', 'user', device_id, host)
+
+    misc.set_jellyfin_settings({'password': ''})
+
+    assert token_store.load('user', device_id, host) == (
+        'token', 'user-id')
 
 
 def test_set_jellyfin_settings_rejects_unknown_keys():

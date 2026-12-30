@@ -12,6 +12,7 @@ USERNAME = 'phoniebox'
 DEVICE_ID = 'device-1'
 TOKEN = 'access-token'
 USER_ID = 'user-id'
+HOST = 'http://jellyfin.local:8096'
 
 
 def make_store(tmp_path, name='jellyfin_token.json'):
@@ -21,7 +22,7 @@ def make_store(tmp_path, name='jellyfin_token.json'):
 
 def save_token(store, username=USERNAME, device_id=DEVICE_ID):
     """Store a token for the given identity."""
-    store.save(TOKEN, USER_ID, username, device_id)
+    store.save(TOKEN, USER_ID, username, device_id, HOST)
 
 
 def read_payload(store):
@@ -32,7 +33,7 @@ def read_payload(store):
 def test_load_returns_nothing_without_file(tmp_path):
     store = make_store(tmp_path)
 
-    assert store.load(USERNAME, DEVICE_ID) == (None, None)
+    assert store.load(USERNAME, DEVICE_ID, HOST) == (None, None)
 
 
 def test_save_and_load_round_trip(tmp_path):
@@ -40,26 +41,35 @@ def test_save_and_load_round_trip(tmp_path):
 
     save_token(store)
 
-    assert store.load(USERNAME, DEVICE_ID) == (TOKEN, USER_ID)
+    assert store.load(USERNAME, DEVICE_ID, HOST) == (TOKEN, USER_ID)
     payload = read_payload(store)
     assert payload['access_token'] == TOKEN
     assert payload['user_id'] == USER_ID
     assert payload['token_username'] == USERNAME
     assert payload['token_device_id'] == DEVICE_ID
+    assert payload['token_host'] == HOST
 
 
 def test_token_for_other_user_is_discarded(tmp_path):
     store = make_store(tmp_path)
     save_token(store)
 
-    assert store.load('someone-else', DEVICE_ID) == (None, None)
+    assert store.load('someone-else', DEVICE_ID, HOST) == (None, None)
 
 
 def test_token_for_other_device_is_discarded(tmp_path):
     store = make_store(tmp_path)
     save_token(store)
 
-    assert store.load(USERNAME, 'other-device') == (None, None)
+    assert store.load(USERNAME, 'other-device', HOST) == (None, None)
+
+
+def test_token_for_other_host_is_discarded(tmp_path):
+    store = make_store(tmp_path)
+    save_token(store)
+
+    assert store.load(USERNAME, DEVICE_ID, 'http://other-host:8096') == (
+        None, None)
 
 
 def test_identity_mismatch_leaves_the_file_untouched(tmp_path):
@@ -67,7 +77,7 @@ def test_identity_mismatch_leaves_the_file_untouched(tmp_path):
     save_token(store)
     before = store.path.read_text(encoding='utf-8')
 
-    store.load('someone-else', 'other-device')
+    store.load('someone-else', 'other-device', HOST)
 
     assert store.path.read_text(encoding='utf-8') == before
 
@@ -79,13 +89,14 @@ def test_clear_removes_token_and_identity_but_keeps_device_id(tmp_path):
 
     store.clear()
 
-    assert store.load(USERNAME, device_id) == (None, None)
+    assert store.load(USERNAME, device_id, HOST) == (None, None)
     assert store.device_id() == device_id
     payload = read_payload(store)
     assert 'access_token' not in payload
     assert 'user_id' not in payload
     assert 'token_username' not in payload
     assert 'token_device_id' not in payload
+    assert 'token_host' not in payload
 
 
 def test_clear_without_file_is_a_noop(tmp_path):
@@ -121,8 +132,8 @@ def test_changing_the_device_id_discards_the_stored_token(tmp_path):
 
     store.device_id('configured-id')
 
-    assert store.load(USERNAME, 'configured-id') == (None, None)
-    assert store.load(USERNAME, old_device_id) == (TOKEN, USER_ID)
+    assert store.load(USERNAME, 'configured-id', HOST) == (None, None)
+    assert store.load(USERNAME, old_device_id, HOST) == (TOKEN, USER_ID)
 
 
 def test_two_stores_yield_different_device_ids(tmp_path):
@@ -137,7 +148,7 @@ def test_store_creates_the_parent_directory(tmp_path):
 
     save_token(store)
 
-    assert store.load(USERNAME, DEVICE_ID) == (TOKEN, USER_ID)
+    assert store.load(USERNAME, DEVICE_ID, HOST) == (TOKEN, USER_ID)
 
 
 def test_file_is_written_with_mode_0600(tmp_path):
@@ -152,18 +163,18 @@ def test_corrupt_file_yields_no_token_and_is_overwritten(tmp_path):
     store = make_store(tmp_path)
     store.path.write_text('{not json', encoding='utf-8')
 
-    assert store.load(USERNAME, DEVICE_ID) == (None, None)
+    assert store.load(USERNAME, DEVICE_ID, HOST) == (None, None)
 
     save_token(store)
 
-    assert store.load(USERNAME, DEVICE_ID) == (TOKEN, USER_ID)
+    assert store.load(USERNAME, DEVICE_ID, HOST) == (TOKEN, USER_ID)
 
 
 def test_non_mapping_payload_yields_no_token(tmp_path):
     store = make_store(tmp_path)
     store.path.write_text('[1, 2, 3]', encoding='utf-8')
 
-    assert store.load(USERNAME, DEVICE_ID) == (None, None)
+    assert store.load(USERNAME, DEVICE_ID, HOST) == (None, None)
 
 
 def test_unwritable_path_raises_oserror(tmp_path):
@@ -174,5 +185,5 @@ def test_unwritable_path_raises_oserror(tmp_path):
     with pytest.raises(OSError):
         save_token(store)
 
-    assert store.load(USERNAME, DEVICE_ID) == (None, None)
+    assert store.load(USERNAME, DEVICE_ID, HOST) == (None, None)
     assert list(tmp_path.iterdir()) == [directory]

@@ -120,9 +120,8 @@ players:
     host: ''
     # Credentials of a Jellyfin user. The login token inherits that user's
     # library permissions, so a dedicated user with access to the music
-    # library is recommended. Stored directly in jukebox.yaml.
+    # library is recommended. The password is stored in shared/secrets.
     username: ''
-    password: ''
     # Stores the access token, the identity it was issued for and the Jellyfin
     # device id (written atomically, owner-only permissions). Reusing the token
     # keeps the device entry and stream URLs that are still queued in MPD valid

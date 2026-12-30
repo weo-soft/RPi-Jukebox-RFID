@@ -3,47 +3,15 @@
 JELLYFIN_SETTINGS_FILE="${SETTINGS_PATH}/jukebox.yaml"
 
 _jellyfin_write_config() {
-  # The Python heredoc reads the values from the environment, never from shell
-  # interpolation, so special characters in host and credentials are
-  # preserved. The delimiter is quoted to prevent any shell expansion inside
-  # the Python code.
+  # The helper keeps the existing Jellyfin block and moves the password to
+  # the secret store. Values travel through the environment, never through
+  # the command line.
   JELLYFIN_HOST="$JELLYFIN_HOST" \
   JELLYFIN_USERNAME="${JELLYFIN_USERNAME:-}" \
   JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-}" \
-  JELLYFIN_SETTINGS_FILE="$JELLYFIN_SETTINGS_FILE" \
-  "$VIRTUAL_ENV/bin/python3" - << 'PYEOF'
-from ruamel.yaml import YAML
-import os
-
-yaml = YAML()
-yaml.preserve_quotes = True
-settings_file = os.environ['JELLYFIN_SETTINGS_FILE']
-with open(settings_file, 'r') as stream:
-    data = yaml.load(stream) or {}
-data.setdefault('players', {})
-existing = data.get('players', {}).get('jellyfin', {}) or {}
-jellyfin = {
-    'enabled': True,
-    'host': os.environ['JELLYFIN_HOST'],
-    # Tunable defaults are written explicitly so they are always present in
-    # jukebox.yaml; values a user already customized are preserved.
-    'catalog_cache_ttl': existing.get('catalog_cache_ttl', 300),
-    'request_timeout': existing.get('request_timeout', 30),
-}
-if os.environ.get('JELLYFIN_USERNAME'):
-    jellyfin['username'] = os.environ['JELLYFIN_USERNAME']
-if os.environ.get('JELLYFIN_PASSWORD'):
-    jellyfin['password'] = os.environ['JELLYFIN_PASSWORD']
-# The token file and the device id belong to this installation, not to the
-# credentials: a re-run keeps them, so a device id set on a cloned SD card
-# survives.
-for key in ('token_file', 'device_id'):
-    if key in existing:
-        jellyfin[key] = existing[key]
-data['players']['jellyfin'] = jellyfin
-with open(settings_file, 'w') as stream:
-    yaml.dump(data, stream)
-PYEOF
+  "${VIRTUAL_ENV}/bin/python3" \
+    "${INSTALLATION_PATH}/installation/helpers/jellyfin_settings.py" \
+    --config "${JELLYFIN_SETTINGS_FILE}"
   if [ $? -ne 0 ]; then
     print_c "  WARNING: Failed to write jellyfin config to ${JELLYFIN_SETTINGS_FILE}."
     ENABLE_JELLYFIN=false

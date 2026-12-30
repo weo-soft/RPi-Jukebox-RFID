@@ -115,11 +115,30 @@ class BarrieredExpirySession(FakeSession):
         return FakeResponse({'Items': [{'Id': 'album-1'}]})
 
 
+class ParallelProbeSession:
+    """Delay until at least two candidates are probing at the same time."""
+
+    def __init__(self, state):
+        self.state = state
+
+    def get(self, url, params=None, timeout=None):
+        with self.state['lock']:
+            self.state['active'] += 1
+            self.state['max_active'] = max(
+                self.state['max_active'], self.state['active'])
+            if self.state['active'] >= 2:
+                self.state['event'].set()
+        self.state['event'].wait(timeout=2)
+        with self.state['lock']:
+            self.state['active'] -= 1
+        return FakeResponse({'Version': '12.4.0'})
+
+
 @pytest.fixture
 def token_store(tmp_path):
     """Return a store that already holds a token for USERNAME."""
     store = JellyfinTokenStore(tmp_path / 'jellyfin_token.json')
-    store.save(USER_TOKEN, USER_ID, USERNAME, DEFAULT_DEVICE_ID)
+    store.save(USER_TOKEN, USER_ID, USERNAME, DEFAULT_DEVICE_ID, HOST)
     return store
 
 
@@ -226,7 +245,7 @@ def test_authorization_header_is_the_only_auth_header(make_client):
 
 def test_auth_header_carries_the_configured_device_id(tmp_path):
     store = JellyfinTokenStore(tmp_path / 'jellyfin_token.json')
-    store.save(USER_TOKEN, USER_ID, USERNAME, 'device-42')
+    store.save(USER_TOKEN, USER_ID, USERNAME, 'device-42', HOST)
     session = FakeSession([])
 
     JellyfinApiClient(HOST, username=USERNAME, password=PASSWORD,
@@ -245,7 +264,23 @@ def test_token_from_store_is_used_without_login(make_client):
 
 def test_stored_token_for_other_user_is_discarded(tmp_path):
     store = JellyfinTokenStore(tmp_path / 'jellyfin_token.json')
-    store.save(USER_TOKEN, USER_ID, 'someone-else', DEFAULT_DEVICE_ID)
+    store.save(USER_TOKEN, USER_ID, 'someone-else', DEFAULT_DEVICE_ID, HOST)
+    session = FakeSession([
+        FakeResponse({'AccessToken': 'fresh-token', 'User': {'Id': USER_ID}}),
+        FakeResponse({'Items': [{'Id': 'album-1'}]}),
+    ])
+    client = JellyfinApiClient(HOST, username=USERNAME, password=PASSWORD,
+                               session=session, token_store=store)
+
+    assert client.get_albums() == [{'Id': 'album-1'}]
+    assert session.calls[0][0] == 'POST'
+    assert client._access_token == 'fresh-token'
+
+
+def test_stored_token_for_other_host_is_discarded(tmp_path):
+    store = JellyfinTokenStore(tmp_path / 'jellyfin_token.json')
+    store.save(USER_TOKEN, USER_ID, USERNAME, DEFAULT_DEVICE_ID,
+               'http://other-host:8096')
     session = FakeSession([
         FakeResponse({'AccessToken': 'fresh-token', 'User': {'Id': USER_ID}}),
         FakeResponse({'Items': [{'Id': 'album-1'}]}),
@@ -260,7 +295,7 @@ def test_stored_token_for_other_user_is_discarded(tmp_path):
 
 def test_stored_token_for_other_device_is_discarded(tmp_path):
     store = JellyfinTokenStore(tmp_path / 'jellyfin_token.json')
-    store.save(USER_TOKEN, USER_ID, USERNAME, 'other-device')
+    store.save(USER_TOKEN, USER_ID, USERNAME, 'other-device', HOST)
     session = FakeSession([
         FakeResponse({'AccessToken': 'fresh-token', 'User': {'Id': USER_ID}}),
         FakeResponse({'Items': [{'Id': 'album-1'}]}),
@@ -286,6 +321,7 @@ def test_token_is_persisted_after_login(tmp_path):
     assert payload['user_id'] == USER_ID
     assert payload['token_username'] == USERNAME
     assert payload['token_device_id'] == DEFAULT_DEVICE_ID
+    assert payload['token_host'] == HOST
 
 
 def test_login_survives_unwritable_token_file(tmp_path):
@@ -330,7 +366,7 @@ def test_catalog_relogs_in_when_token_expired(token_store):
 
     assert client.get_albums() == [{'Id': 'album-1'}]
     assert client._access_token == 'renewed-token'
-    assert token_store.load(USERNAME, DEFAULT_DEVICE_ID) == (
+    assert token_store.load(USERNAME, DEFAULT_DEVICE_ID, HOST) == (
         'renewed-token', USER_ID)
 
 
@@ -565,16 +601,18 @@ def test_host_trailing_slash_is_stripped(make_client):
     assert client.host == HOST
 
 
-def test_host_without_scheme_is_prefixed(make_client):
+def test_host_without_scheme_is_prefixed(tmp_path):
+    host = 'http://192.168.178.26:8096'
+    store = JellyfinTokenStore(tmp_path / 'jellyfin_token.json')
+    store.save(USER_TOKEN, USER_ID, USERNAME, DEFAULT_DEVICE_ID, host)
     session = FakeSession([FakeResponse({'Items': []})])
     client = JellyfinApiClient('192.168.178.26:8096', username=USERNAME,
                                password=PASSWORD, session=session,
-                               token_store=make_client(FakeSession([]))
-                               ._token_store)
+                               token_store=store)
 
-    assert client.host == 'http://192.168.178.26:8096'
+    assert client.host == host
     client.get_albums()
-    assert session.calls[0][1] == 'http://192.168.178.26:8096/Items'
+    assert session.calls[0][1] == f'{host}/Items'
 
 
 def test_default_timeout_is_thirty_seconds():
@@ -707,3 +745,41 @@ def test_probe_returns_none_when_all_candidates_fail():
         ['http://host:8096', 'https://host:8920'],
         session=session,
     ) is None
+
+
+def test_probe_queries_candidates_in_parallel():
+    state = {
+        'lock': threading.Lock(),
+        'active': 0,
+        'max_active': 0,
+        'event': threading.Event(),
+    }
+    candidates = [
+        'http://a:8096',
+        'http://b:8096',
+        'http://c:8096',
+        'http://d:8096',
+    ]
+
+    found = probe_jellyfin_host(
+        candidates,
+        session_factory=lambda: ParallelProbeSession(state),
+    )
+
+    assert found == candidates[0]
+    assert state['max_active'] >= 2
+
+
+def test_probe_returns_first_successful_candidate_despite_delay():
+    class SlowFirstSession:
+        def get(self, url, params=None, timeout=None):
+            if 'a:8096' in url:
+                time.sleep(0.1)
+            return FakeResponse({'Version': '12.4.0'})
+
+    found = probe_jellyfin_host(
+        ['http://a:8096', 'http://b:8096'],
+        session_factory=SlowFirstSession,
+    )
+
+    assert found == 'http://a:8096'

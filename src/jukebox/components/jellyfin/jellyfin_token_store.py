@@ -28,50 +28,55 @@ class JellyfinTokenStore:
     so an interrupted write can never leave a truncated file behind. The
     pattern mirrors SpotifyJsonStore in components/player/spotify.py.
 
-    The token is stored together with the user name and the device id it was
-    issued for (``token_username`` and ``token_device_id``). Those two fields
-    are written only by ``save()``; ``device_id`` is the installation's
-    current id and may be rewritten by ``device_id()``, so it is no binding
-    for a token.
+    The token is stored together with the server host, the user name and the
+    device id it was issued for (``token_host``, ``token_username`` and
+    ``token_device_id``). Those fields are written only by ``save()``;
+    ``device_id`` is the installation's current id and may be rewritten by
+    ``device_id()``, so it is no binding for a token.
     """
 
     def __init__(self, path):
         self.path = Path(path).expanduser()
         self._lock = threading.Lock()
 
-    def load(self, username, device_id):
+    def load(self, username, device_id, host):
         """Return (token, user_id) for this identity, or (None, None).
 
-        A token is returned only when it was issued for the same Jellyfin user
-        and the same device id. Both belong to the identity the server binds
-        the session to, and the server resolves a request by its token alone,
-        so a token from a different identity would keep the box authenticated
-        as the previous user or device. A mismatch leaves the file untouched;
-        the next login overwrites the record.
+        A token is returned only when it was issued for the same Jellyfin
+        host, user and device id. All three belong to the identity the server
+        binds the session to, and the server resolves a request by its token
+        alone, so a token from a different identity would keep the box
+        authenticated as the previous host, user or device. A mismatch leaves
+        the file untouched; the next login overwrites the record.
         """
         with self._lock:
             payload = self._read()
         token = str(payload.get('access_token') or '')
         if not token:
             return None, None
+        stored_host = str(payload.get('token_host') or '')
         stored_user = str(payload.get('token_username') or '')
         stored_device = str(payload.get('token_device_id') or '')
-        if (stored_user != str(username or '')
+        if (stored_host != str(host or '')
+                or stored_user != str(username or '')
                 or stored_device != str(device_id or '')):
             logger.info(
-                "Stored Jellyfin token belongs to user '%s' and device '%s'; "
-                "logging in for user '%s' on device '%s' instead",
-                stored_user, stored_device, username, device_id)
+                "Stored Jellyfin token belongs to host '%s', user '%s' and "
+                "device '%s'; logging in for host '%s', user '%s' on device "
+                "'%s' instead",
+                stored_host, stored_user, stored_device,
+                host, username, device_id)
             return None, None
         user_id = str(payload.get('user_id') or '')
         return token, (user_id or None)
 
-    def save(self, token, user_id, username, device_id):
+    def save(self, token, user_id, username, device_id, host):
         """Store the token together with the identity it was issued for."""
         with self._lock:
             payload = self._read()
             payload['access_token'] = token
             payload['user_id'] = user_id or ''
+            payload['token_host'] = host or ''
             payload['token_username'] = username or ''
             payload['token_device_id'] = device_id or ''
             self._write(payload)
@@ -122,6 +127,7 @@ class JellyfinTokenStore:
                 return
             payload.pop('access_token', None)
             payload.pop('user_id', None)
+            payload.pop('token_host', None)
             payload.pop('token_username', None)
             payload.pop('token_device_id', None)
             self._write(payload)

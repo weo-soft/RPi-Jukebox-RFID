@@ -1542,6 +1542,7 @@ def enable_jellyfin(tmp_path, **extra):
     directory and write outside the repository.
     """
     cfg = reset_cfg()
+    cfg.setn('secrets', 'path', value=str(tmp_path / 'secrets'))
     cfg.setn('players', 'jellyfin', 'enabled', value=True)
     cfg.setn('players', 'jellyfin', 'host', value='http://jellyfin.local:8096')
     cfg.setn('players', 'jellyfin', 'username', value='user')
