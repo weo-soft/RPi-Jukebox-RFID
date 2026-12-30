@@ -152,6 +152,16 @@ players:
     request_timeout: 30
     # Maximum width and height in pixels when downloading cover art.
     cover_max_size: 300
+    # Offline copies of Jellyfin tracks and albums. The internal path is
+    # relative to src/jukebox; the target is either internal or usb:<uuid>.
+    # USB targets store files and the index together under
+    # <mount>/.phoniebox/jellyfin-offline.
+    offline:
+      path: ../../shared/media/jellyfin
+      target: internal
+      download_workers: 2
+      auto_sync_cards: false
+      min_free_mb: 200
     # Local loopback proxy that streams audio without exposing the Jellyfin
     # access token in the MPD queue. Docker setups bind 0.0.0.0 and use
     # http://jukebox:5557 as public_url.

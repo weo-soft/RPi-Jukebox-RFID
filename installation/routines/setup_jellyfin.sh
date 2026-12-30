@@ -70,8 +70,26 @@ _jellyfin_check() {
   echo "  [Jellyfin] Phoniebox Jellyfin plugin will be activated on next boot."
 }
 
+_jellyfin_prepare_directories() {
+  mkdir -p "${SHARED_PATH}/media" \
+    "${SHARED_PATH}/media/jellyfin" \
+    "${SHARED_PATH}/media/jellyfin/files" \
+    "${SHARED_PATH}/media/jellyfin/partial"
+  chmod 0700 "${SHARED_PATH}/media" \
+    "${SHARED_PATH}/media/jellyfin" \
+    "${SHARED_PATH}/media/jellyfin/files" \
+    "${SHARED_PATH}/media/jellyfin/partial"
+  if [[ "$(id -u)" -eq 0 \
+      && -n "${CURRENT_USER:-}" \
+      && -n "${CURRENT_USER_GROUP:-}" ]]; then
+    chown -R "${CURRENT_USER}:${CURRENT_USER_GROUP}" \
+      "${SHARED_PATH}/media"
+  fi
+}
+
 setup_jellyfin() {
   if [[ "$ENABLE_JELLYFIN" == true ]]; then
+    _jellyfin_prepare_directories
     run_with_log_frame _jellyfin_set_user_config "Setup Jellyfin"
     if [[ "$ENABLE_JELLYFIN" == true ]]; then
       _jellyfin_check
