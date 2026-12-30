@@ -15,7 +15,7 @@ project check out the [documentation of Version 2](<https://github.com/MiczFlor/
 
 ## Where are the Help pages?
 
-The documentation can be found [here](./documentation/README.md)
+The documentation can be found in the [documentation](./documentation/README.md).
 
 ## Installation?
 
