@@ -55,6 +55,12 @@ server {
 		proxy_send_timeout 75s;
 	}
 
+	location /cover-cache/ {
+		proxy_pass http://127.0.0.1:5556;
+		proxy_http_version 1.1;
+		proxy_set_header Host $http_host;
+	}
+
 	location /logs {
 			root %%INSTALLATION_PATH%%/shared;
 

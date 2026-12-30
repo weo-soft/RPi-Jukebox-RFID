@@ -15,6 +15,7 @@ import tornado.websocket
 
 import jukebox.cfghandler
 import jukebox.publishing.server as publishing
+from jukebox.covercache import get_cover_cache
 from jukebox.library import (
     LibraryError,
     MAX_UPLOAD_SIZE,
@@ -667,6 +668,18 @@ class EventsHandler(tornado.websocket.WebSocketHandler):
         self.broker.unregister(self)
 
 
+def _cover_cache_routes():
+    """Return the cover cache route when a cache is initialized."""
+    cover_cache = get_cover_cache()
+    if cover_cache is None:
+        return []
+    return [(
+        r'/cover-cache/([0-9a-f]{64}\.(?:jpg|png|webp|gif))',
+        tornado.web.StaticFileHandler,
+        {'path': str(cover_cache.blob_dir)},
+    )]
+
+
 def make_application(
     broker,
     executor,
@@ -733,7 +746,7 @@ def make_application(
                 SpotifyCallbackHandler,
                 {'spotify_service': spotify_service, 'executor': executor},
             ),
-        ],
+        ] + _cover_cache_routes(),
         rpc_executor=executor,
         rpc_processor=rpc_processor,
         websocket_max_message_size=MAX_MESSAGE_SIZE,

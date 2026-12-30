@@ -5,6 +5,16 @@ system:
   box_name: Jukebox
 secrets:
   path: ../../shared/secrets
+cover_cache:
+  # Shared cover cache for the local music library and provider backends.
+  # Holds the SQLite index and content-addressed image blobs.
+  path: ../../shared/cache/covers
+  # Upper bound for blob files; least recently used covers are removed first.
+  max_size_mb: 256
+  # Number of background threads that fetch missing covers.
+  workers: 2
+  # Seconds to wait before retrying a cover whose fetch failed.
+  negative_ttl_seconds: 60
 modules:
   named:
     # Do not change the order!
