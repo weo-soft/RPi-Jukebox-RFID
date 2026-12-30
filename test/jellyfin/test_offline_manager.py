@@ -781,3 +781,14 @@ def test_unused_imports_and_json_targets(make_manager):
     request = manager._store.get_request(result['request_id'])
     assert json.loads(request['target']) == [
         f'{TRACK_URI_PREFIX}track-1']
+
+
+def test_single_track_download_marks_the_album_partial(make_manager):
+    manager, api = make_manager()
+    api.add_album(_album(), [_track('track-1'), _track('track-2')])
+
+    manager.download_items([f'{TRACK_URI_PREFIX}track-1'])
+    run_pending(manager)
+
+    assert manager._store.get_album('album-1') is not None
+    assert manager.album_state('album-1') == 'partial'

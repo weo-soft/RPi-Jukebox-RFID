@@ -425,11 +425,12 @@ class JellyfinOffline:
             self._run_card_debounce()
 
     def _run_card_debounce(self):
-        if self._cards_deadline is None:
-            return
-        if self._clock() < self._cards_deadline:
-            return
-        self._cards_deadline = None
+        with self._lock:
+            if self._cards_deadline is None:
+                return
+            if self._clock() < self._cards_deadline:
+                return
+            self._cards_deadline = None
         if self._settings.auto_sync_cards:
             self._auto_sync_cards()
 
@@ -587,6 +588,8 @@ class JellyfinOffline:
         state = _album_state(tracks)
         album = self.get_album(album_id)
         expected_ids = _album_metadata_track_ids(album)
+        if album is not None and expected_ids is None and state == 'complete':
+            return 'partial'
         if expected_ids:
             playable = {
                 track['track_id'] for track in tracks
@@ -856,11 +859,13 @@ class JellyfinOffline:
             return None
         targets = [
             uri for uri in self._scan_card_targets()
-            if self._target_has_missing(uri)]
+            if self._target_has_missing(uri)
+            and not self._target_is_active(uri)]
         if not targets:
             return None
         with self._lock:
-            if self._migration_active() or not self._storage_available:
+            if (self._migration_active() or not self._storage_available
+                    or self._has_active_cards_request()):
                 return None
             request_id = self._store.create_request(
                 'cards', target=targets,
@@ -868,6 +873,33 @@ class JellyfinOffline:
         self._wake.set()
         self._publish_status(force=True)
         return request_id
+
+    def _has_active_cards_request(self):
+        store = self._store
+        if store is None:
+            return False
+        return any(
+            request['kind'] == 'cards'
+            for request in store.list_requests(ACTIVE_REQUEST_STATES))
+
+    def _target_is_active(self, uri):
+        store = self._store
+        if store is None:
+            return False
+        active = store.active_track_ids()
+        if not active:
+            return False
+        kind, item_id = parse_content_uri(uri)
+        if kind == 'track':
+            return item_id in active
+        if kind == 'album':
+            album_tracks = store.list_tracks(album_id=item_id)
+            if any(track['track_id'] in active for track in album_tracks):
+                return True
+            for request in store.list_requests(ACTIVE_REQUEST_STATES):
+                if request['kind'] == 'library':
+                    return True
+        return False
 
     def _auto_sync_cards(self):
         try:
