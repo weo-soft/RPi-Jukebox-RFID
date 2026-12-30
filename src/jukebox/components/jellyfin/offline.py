@@ -416,6 +416,9 @@ class JellyfinOffline:
             if isinstance(topic, str):
                 if topic.startswith(USB_TOPIC):
                     self._refresh_storage(force=True)
+                    if (self._settings.auto_sync_cards
+                            and self._storage_available):
+                        self._auto_sync_cards()
                     self._publish_status(force=True)
                 elif topic == CARDS_TOPIC:
                     self._cards_deadline = self._clock() + self._card_debounce
@@ -2018,7 +2021,7 @@ class JellyfinOffline:
         try:
             self._migrate_request(request_id)
         except _Cancelled:
-            self._fail_migration(request_id, 'cancelled')
+            self._cancel_migration(request_id)
         except Exception as error:
             logger.warning(
                 "Jellyfin offline migration failed: %s", error)
@@ -2033,7 +2036,7 @@ class JellyfinOffline:
         request = store.get_request(request_id)
         if request is None or request['state'] != 'running':
             return
-        target = json.loads(request['target']) if request.get('target') else None
+        target = request.get('target') or None
         if not target:
             raise OfflineRequestError('Migration target is missing')
         new_root, error = self._resolve_target_root(target)
@@ -2160,6 +2163,17 @@ class JellyfinOffline:
         store.update_request(
             request_id, state='error', error=message,
             finished_at=time.time())
+        self._publish_status(force=True)
+
+    def _cancel_migration(self, request_id):
+        store = self._store
+        if store is None:
+            return
+        request = store.get_request(request_id)
+        if request is not None and request['state'] != 'complete':
+            store.update_request(
+                request_id, state='cancelled', error=None,
+                finished_at=time.time())
         self._publish_status(force=True)
 
     # ------------------------------------------------------------------
