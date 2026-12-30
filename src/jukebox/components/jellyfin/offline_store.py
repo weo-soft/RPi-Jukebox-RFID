@@ -898,3 +898,14 @@ class OfflineStore:
         """Return the track ids assigned to one request."""
         return {item['track_id']
                 for item in self.get_request_items(request_id)}
+
+    def delete_request_items(self, request_id, states=None):
+        """Delete item rows of a request, optionally limited to states."""
+        query = 'DELETE FROM request_items WHERE request_id = ?'
+        params = [request_id]
+        if states:
+            placeholders = ', '.join('?' for _ in states)
+            query += f' AND state IN ({placeholders})'
+            params.extend(states)
+        with self._lock, self._db() as connection:
+            connection.execute(query, params)
