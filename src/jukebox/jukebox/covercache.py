@@ -279,6 +279,34 @@ class CoverCache:
             return CoverResult('missing')
         return self._result_from_row(row)
 
+    def pin(self, provider, source_key, version, fetcher, *, priority=0):
+        """Resolve a cover and protect it from eviction and pruning.
+
+        The pinned entry stays available for as long as the caller keeps the
+        pin, even when the cache reaches its size limit or a provider flush
+        runs without force.
+        """
+        self._validate_key(provider, source_key)
+        result = self.resolve(
+            provider, source_key, version, fetcher, priority=priority)
+        with self._lock:
+            with self._db() as connection:
+                connection.execute(
+                    'UPDATE covers SET pinned = 1 '
+                    'WHERE provider = ? AND source_key = ?',
+                    (provider, source_key))
+        return result
+
+    def unpin(self, provider, source_key):
+        """Allow a previously pinned cover to be evicted again."""
+        self._validate_key(provider, source_key)
+        with self._lock:
+            with self._db() as connection:
+                connection.execute(
+                    'UPDATE covers SET pinned = 0 '
+                    'WHERE provider = ? AND source_key = ?',
+                    (provider, source_key))
+
     def flush(self, provider=None, *, force=False):
         """Remove cached entries and the blobs that lose their last reference."""
         with self._lock:

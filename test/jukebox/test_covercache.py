@@ -414,3 +414,51 @@ class CoverRouteDisabledTest(tornado.testing.AsyncHTTPTestCase):
 
         assert response.code == 404
         assert get_cover_cache() is None
+
+
+def test_pin_protects_from_flush_prune_and_eviction(make_cache):
+    cache = make_cache(max_size_mb=0.002)
+    pinned_fetcher = image_fetcher(b'\xff\xd8\xff' + b'a' * 900)
+    other_fetcher = image_fetcher(b'\xff\xd8\xff' + b'b' * 900)
+
+    cache.pin('jellyfin', 'jellyfin:album:a', 'v1', pinned_fetcher)
+    wait_for_state(cache, 'jellyfin', 'jellyfin:album:a', 'v1', 'ready')
+    assert cache.stats()['pinned'] == 1
+
+    cache.resolve('mpd', 'track-b', 'v1', other_fetcher)
+    wait_for_state(cache, 'mpd', 'track-b', 'v1', 'ready')
+    time.sleep(0.01)
+    cache.resolve('mpd', 'track-c', 'v1', other_fetcher)
+    wait_for_state(cache, 'mpd', 'track-c', 'v1', 'ready')
+    time.sleep(0.01)
+
+    assert cache.peek('jellyfin', 'jellyfin:album:a', 'v1').state == 'ready'
+    assert cache.stats()['pinned'] == 1
+
+    cache.flush('jellyfin')
+    assert cache.peek('jellyfin', 'jellyfin:album:a', 'v1').state == 'ready'
+    cache.prune('mpd', set())
+    assert cache.peek('jellyfin', 'jellyfin:album:a', 'v1').state == 'ready'
+
+    cache.flush('jellyfin', force=True)
+    assert cache.peek('jellyfin', 'jellyfin:album:a', 'v1').state == 'missing'
+    assert cache.stats()['blobs'] == 0
+
+
+def test_unpin_allows_eviction_again(make_cache):
+    cache = make_cache(max_size_mb=0.002)
+    cache.pin(
+        'jellyfin', 'jellyfin:album:a', 'v1',
+        image_fetcher(b'\xff\xd8\xff' + b'a' * 900))
+    wait_for_state(cache, 'jellyfin', 'jellyfin:album:a', 'v1', 'ready')
+
+    cache.unpin('jellyfin', 'jellyfin:album:a')
+    assert cache.stats()['pinned'] == 0
+    for key in ('track-b', 'track-c'):
+        cache.resolve(
+            'mpd', key, 'v1',
+            image_fetcher(b'\xff\xd8\xff' + key[-1].encode() * 900))
+        wait_for_state(cache, 'mpd', key, 'v1', 'ready')
+        time.sleep(0.01)
+
+    assert cache.peek('jellyfin', 'jellyfin:album:a', 'v1').state == 'missing'
