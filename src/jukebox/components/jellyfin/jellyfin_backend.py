@@ -195,6 +195,10 @@ class JellyfinBackend:
             })
         return items
 
+    def list_albums(self):
+        """Return the album catalog for the legacy album command."""
+        return self.list_library_items(['album'])
+
     def _get_cached_albums(self):
         """Return the catalog and refresh an expired one in the background."""
         with self._catalog_cond:
@@ -1022,6 +1026,20 @@ class JellyfinBackend:
 
     def get_player_type_and_version(self):
         return self._mpd.get_player_type_and_version()
+
+    def _unsupported_queue_method(self, method):
+        raise NotImplementedError(
+            f"Player backend '{self.__class__.__name__}' does not support "
+            f"'{method}'")
+
+    def map_filename_to_playlist_pos(self, filename):
+        self._unsupported_queue_method('map_filename_to_playlist_pos')
+
+    def remove(self):
+        self._unsupported_queue_method('remove')
+
+    def move(self):
+        self._unsupported_queue_method('move')
 
     # ------------------------------------------------------------------
     # Active-backend delegation to MPD

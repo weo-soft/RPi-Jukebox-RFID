@@ -283,6 +283,15 @@ def test_library_source_describes_albums_view():
     }
 
 
+def test_list_albums_returns_the_album_library_items():
+    api = make_api()
+    api.get_albums.return_value = [album_item()]
+    backend = make_backend(api)
+    prime_catalog(backend, api.get_albums.return_value)
+
+    assert backend.list_albums() == backend.list_library_items(['album'])
+
+
 def test_list_library_items_maps_albums():
     api = make_api()
     api.get_albums.return_value = [
@@ -1719,6 +1728,21 @@ def test_transport_controls_delegate_to_mpd():
     mpd.get_volume.assert_called_once_with()
     mpd.set_volume.assert_called_once_with(33)
     mpd.get_player_type_and_version.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    ('method', 'args'),
+    [
+        ('map_filename_to_playlist_pos', ('song.mp3',)),
+        ('remove', ()),
+        ('move', ()),
+    ],
+)
+def test_unsupported_queue_methods_raise_a_defined_error(method, args):
+    backend = make_backend()
+
+    with pytest.raises(NotImplementedError, match=f"does not support '{method}'"):
+        getattr(backend, method)(*args)
 
 
 def test_play_passes_the_playlist_position_to_mpd():
