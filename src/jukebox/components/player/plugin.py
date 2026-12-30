@@ -21,10 +21,13 @@ def initialize():
     except Exception:
         start_legacy_queue_cleanup(None)
         raise
-    configure_spotify(player_ctrl)
-    jellyfin_backend = configure_jellyfin(player_ctrl)
-    start_legacy_queue_cleanup(
-        getattr(jellyfin_backend, 'stream_proxy', None))
+    jellyfin_backend = None
+    try:
+        configure_spotify(player_ctrl)
+        jellyfin_backend = configure_jellyfin(player_ctrl)
+    finally:
+        start_legacy_queue_cleanup(
+            getattr(jellyfin_backend, 'stream_proxy', None))
     usb_storage = configure_usb_storage(__name__, player_ctrl)
 
 

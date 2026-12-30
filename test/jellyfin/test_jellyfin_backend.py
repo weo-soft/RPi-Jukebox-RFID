@@ -2379,6 +2379,36 @@ def test_configure_jellyfin_disables_backend_when_proxy_start_fails(
     api.close.assert_called_once_with()
 
 
+def test_configure_jellyfin_stops_proxy_when_backend_start_fails(
+        tmp_path, monkeypatch):
+    class RecordingStreamProxy(FakeStreamProxy):
+        instances = []
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            RecordingStreamProxy.instances.append(self)
+
+    monkeypatch.setattr(
+        'jukebox.multitimer.GenericEndlessTimerClass', FakeTimer)
+    monkeypatch.setattr(
+        'components.jellyfin.JellyfinStreamProxy', RecordingStreamProxy)
+    monkeypatch.setattr(
+        'components.jellyfin.JellyfinBackend',
+        Mock(side_effect=RuntimeError('backend failed')))
+    api = make_identified_api()
+    monkeypatch.setattr(
+        'components.jellyfin.JellyfinApiClient',
+        Mock(return_value=api))
+    enable_jellyfin(tmp_path)
+    player_ctrl = make_player_ctrl()
+
+    assert configure_jellyfin(player_ctrl) is None
+
+    player_ctrl.register_backend.assert_not_called()
+    assert RecordingStreamProxy.instances[0].stopped is True
+    api.close.assert_called_once_with()
+
+
 def test_configure_jellyfin_invalid_cache_ttl_falls_back(tmp_path, monkeypatch):
     monkeypatch.setattr('jukebox.multitimer.GenericEndlessTimerClass', FakeTimer)
     enable_jellyfin(tmp_path, catalog_cache_ttl='not-a-number')

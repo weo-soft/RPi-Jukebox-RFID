@@ -173,13 +173,22 @@ def configure_jellyfin(player_ctrl):
         api.close()
         return None
 
-    backend = JellyfinBackend(
-        api, player_ctrl._get_backend('mpd'), cache_ttl,
-        catalog_store=JellyfinCatalogStore(catalog_cache_file),
-        cover_cache=getattr(player_ctrl, 'cover_cache', None),
-        cover_max_size=cover_max_size,
-        stream_proxy=stream_proxy)
-    player_ctrl.register_backend('jellyfin', backend)
+    backend = None
+    try:
+        backend = JellyfinBackend(
+            api, player_ctrl._get_backend('mpd'), cache_ttl,
+            catalog_store=JellyfinCatalogStore(catalog_cache_file),
+            cover_cache=getattr(player_ctrl, 'cover_cache', None),
+            cover_max_size=cover_max_size,
+            stream_proxy=stream_proxy)
+        player_ctrl.register_backend('jellyfin', backend)
+    except Exception as error:
+        logger.error("Could not start the Jellyfin backend: %s", error)
+        if backend is not None:
+            backend.exit()
+        stream_proxy.stop()
+        api.close()
+        return None
     _jellyfin_backend = backend
     backend.start_warmup()
     # MPD restores its queue across a restart, so a Jellyfin stream can

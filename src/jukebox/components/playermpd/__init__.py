@@ -20,8 +20,10 @@ def initialize():
     except Exception:
         start_legacy_queue_cleanup(None)
         raise
-    configure_spotify(player_ctrl)
-    start_legacy_queue_cleanup(None)
+    try:
+        configure_spotify(player_ctrl)
+    finally:
+        start_legacy_queue_cleanup(None)
 
 
 @plugs.atexit

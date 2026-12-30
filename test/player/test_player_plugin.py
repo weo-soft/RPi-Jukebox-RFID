@@ -59,3 +59,47 @@ def test_player_entrypoint_cleans_the_queue_without_jellyfin(monkeypatch):
     module.initialize()
 
     cleanup.assert_called_once_with(None)
+
+
+def test_player_entrypoint_cleans_the_queue_when_spotify_setup_fails(
+        monkeypatch):
+    monkeypatch.setattr(plugs, 'ALLOW_DIRECT_IMPORTS', True)
+    sys.modules.pop('components.player.plugin', None)
+    module = importlib.import_module('components.player.plugin')
+    cleanup = Mock()
+    configure_jellyfin = Mock()
+    monkeypatch.setattr(module, 'player_ctrl', None)
+    monkeypatch.setattr(module, 'usb_storage', None)
+    monkeypatch.setattr(
+        module, 'initialize_mpd_player', Mock(return_value=Mock()))
+    monkeypatch.setattr(
+        module, 'configure_spotify',
+        Mock(side_effect=RuntimeError('spotify failed')))
+    monkeypatch.setattr(module, 'configure_jellyfin', configure_jellyfin)
+    monkeypatch.setattr(module, 'configure_usb_storage', Mock())
+    monkeypatch.setattr(module, 'start_legacy_queue_cleanup', cleanup)
+
+    with pytest.raises(RuntimeError, match='spotify failed'):
+        module.initialize()
+
+    configure_jellyfin.assert_not_called()
+    cleanup.assert_called_once_with(None)
+
+
+def test_compatibility_player_cleans_the_queue_when_spotify_setup_fails(
+        monkeypatch):
+    monkeypatch.setattr(plugs, 'ALLOW_DIRECT_IMPORTS', True)
+    sys.modules.pop('components.playermpd', None)
+    module = importlib.import_module('components.playermpd')
+    cleanup = Mock()
+    monkeypatch.setattr(
+        module, 'initialize_mpd_player', Mock(return_value=Mock()))
+    monkeypatch.setattr(
+        module, 'configure_spotify',
+        Mock(side_effect=RuntimeError('spotify failed')))
+    monkeypatch.setattr(module, 'start_legacy_queue_cleanup', cleanup)
+
+    with pytest.raises(RuntimeError, match='spotify failed'):
+        module.initialize()
+
+    cleanup.assert_called_once_with(None)
