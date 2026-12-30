@@ -1136,6 +1136,11 @@ class JellyfinBackend:
         self._write_playback_state('stopped')
         return self._mpd.stop()
 
+    def stop_for_shutdown(self):
+        """Stop MPD while keeping the last user-visible playback intent."""
+        self._lock_watchdog()
+        return self._mpd.stop()
+
     def play(self, pos=None):
         self._reset_watchdog()
         if pos is None:

@@ -198,6 +198,14 @@ class PlayerCoordinator:
         return self._call_active('stop')
 
     @plugs.tag
+    def stop_for_shutdown(self):
+        """Stop the active backend without recording a user stop."""
+        backend = self._get_active_backend()
+        if callable(getattr(backend, 'stop_for_shutdown', None)):
+            return self._call_backend(backend, 'stop_for_shutdown')
+        return self._call_backend(backend, 'stop')
+
+    @plugs.tag
     def pause(self, state: int = 1):
         return self._call_active('pause', state)
 

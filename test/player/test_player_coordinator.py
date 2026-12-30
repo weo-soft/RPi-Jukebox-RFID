@@ -156,6 +156,28 @@ def test_switch_stops_old_backend_before_new_content_starts():
     assert coordinator.get_active_backend() == 'streaming'
 
 
+def test_stop_for_shutdown_prefers_the_backend_specific_stop():
+    specific = Mock()
+    backend = backend_with(stop_for_shutdown=specific)
+    coordinator = PlayerCoordinator()
+    coordinator.register_backend('mpd', backend)
+
+    coordinator.stop_for_shutdown()
+
+    specific.assert_called_once_with()
+    backend.stop.assert_not_called()
+
+
+def test_stop_for_shutdown_falls_back_to_the_regular_stop():
+    backend = backend_with()
+    coordinator = PlayerCoordinator()
+    coordinator.register_backend('mpd', backend)
+
+    coordinator.stop_for_shutdown()
+
+    backend.stop.assert_called_once_with()
+
+
 def test_jellyfin_content_uri_routes_without_provider():
     play_single = Mock(return_value=sentinel.playback)
     coordinator = PlayerCoordinator()

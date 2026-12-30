@@ -104,7 +104,7 @@ class JukeBox:
         if self.api_server is not None:
             self.api_server.terminate()
         # (2) Stop the music
-        plugin.call_ignore_errors('player', 'ctrl', 'stop')
+        plugin.call_ignore_errors('player', 'ctrl', 'stop_for_shutdown')
         # (3) Call exit functions of all plugins -> return list of threads we should to wait for before shutting down
         # Note about the data format:
         # Potentially nested list since each function may return a list of threads -> flatten

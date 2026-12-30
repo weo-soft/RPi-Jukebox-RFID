@@ -1458,6 +1458,18 @@ def test_stop_and_play_persist_the_playback_state(tmp_path):
         'state': 'playing'}
 
 
+def test_stop_for_shutdown_keeps_the_playback_state(tmp_path):
+    state_file = tmp_path / 'playback_state.json'
+    backend = make_backend(playback_state_file=state_file)
+    backend.play()
+
+    backend.stop_for_shutdown()
+
+    assert json.loads(state_file.read_text(encoding='utf-8')) == {
+        'state': 'playing'}
+    assert backend._watchdog_locked is True
+
+
 def test_restore_does_not_claim_playback_started_in_this_process(
         monkeypatch):
     monkeypatch.setattr(jellyfin_backend, 'RESTORE_POLL_INTERVAL', 0.01)
