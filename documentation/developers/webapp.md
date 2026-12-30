@@ -76,9 +76,9 @@ npm run dev
 
 The development server listens on port `3000` and proxies `/api/` to
 `http://localhost:5556`. Set `API_PROXY_TARGET` to use another Jukebox API
-server. `/cover-cache/` is forwarded as well: nginx serves the cover cache from
-the Web App build directory, which the development server does not serve
-itself.
+server. `/cover-cache/` is forwarded as well: nginx proxies it to the API
+server, which serves content-addressed image blobs from the shared cover cache
+under `cover_cache.path`.
 
 ## Backend API
 
@@ -113,6 +113,14 @@ The library item lists are paginated in the browser. The configured default is
 `webapp.library_page_size` (default 100); a device can store
 `libraryPageSize` in `localStorage`. Only the visible page mounts album rows, so
 only those rows request covers.
+
+Cover lookups use the `getAlbumCover` and `getTrackCover` commands, mapped to
+`player.ctrl.get_album_cover` and `player.ctrl.get_track_cover`. Both return
+`{"state": "ready"|"pending"|"missing"|"error", "url": ..., "retry_after": ...}`.
+A ready `cover_url` from the catalog or player status is used directly. While
+the state is `pending` or `error`, the Web App polls at least one second apart
+with exponential backoff up to one minute; `missing` stops polling and shows
+the placeholder.
 
 The start view has a device-local simple mode (`simpleMode`). A loopback origin
 starts with it enabled, every other origin starts with the full controls. It

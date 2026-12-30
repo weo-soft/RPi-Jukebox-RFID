@@ -199,7 +199,8 @@ Behavior without questions:
 The answer file can contain the hotspot password and the Jellyfin password, so
 the installer saves it readable for your user only. The Soloist API key is
 never saved in it; point to a file that contains the key through
-`SPOTIFY_SOLOIST_API_KEY_FILE`.
+`SPOTIFY_SOLOIST_API_KEY_FILE`. The Jellyfin password is written to the
+owner-only secret store `shared/secrets/jellyfin.json`, not to `jukebox.yaml`.
 
 ### Non-Interactive Installation
 
@@ -361,7 +362,7 @@ Every option below is a plain shell variable. Values set via the answer file or 
 | `MCP23017_I2C_BUS` | `1` | yes | MCP23017 I2C bus, 0 to 6 |
 | `ENABLE_SAMBA` | `false` | yes | Enable Samba network shares |
 | `ENABLE_USB_STORAGE` | `true` | yes | Install and enable the USB storage service |
-| `ENABLE_JELLYFIN` | `false` | yes | Configure the Jellyfin player backend in `jukebox.yaml` |
+| `ENABLE_JELLYFIN` | `false` | yes | Configure the Jellyfin player backend and its secret-backed login |
 | `JELLYFIN_HOST` | – | yes | Jellyfin server URL, e.g. `http://jellyfin.local:8096` |
 | `JELLYFIN_USERNAME` | – | yes | Jellyfin username |
 | `JELLYFIN_PASSWORD` | – | yes | Jellyfin password |
@@ -386,6 +387,11 @@ installation asks for. Jellyfin needs the server URL plus a username and
 password; the login token inherits the library permissions of that user. In
 interactive mode, Jellyfin asks for the server and login after the
 installation.
+
+The installer prepares the shared runtime directories `shared/cache/covers`,
+`shared/cache/jellyfin`, and `shared/secrets` for the installation user. The
+secret store directory is readable only by that user, and secret files are
+created with owner-only permissions.
 
 The installer prints the log file path to the console (e.g. `INSTALLATION_LOGFILE=/home/pi/INSTALL-1234567890.log`) so a calling process can follow the installation live — see [Logs](#logs) below.
 

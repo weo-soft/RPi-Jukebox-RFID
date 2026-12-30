@@ -2,7 +2,8 @@
 
 Phoniebox can use a Jellyfin media server as an additional music source.
 The Jellyfin player backend streams audio through MPD — no extra playback
-daemon is installed.
+daemon is installed. MPD plays signed URLs from a local stream proxy, so the
+Jellyfin access token never enters the MPD queue or state.
 
 ## Requirements
 
@@ -29,8 +30,10 @@ end of the installation, the installer asks for:
 1. **Server URL** — e.g. `http://jellyfin.local:8096`
 2. **Username** and **password** of the Jellyfin user
 
-The installer stores the credentials in `jukebox.yaml` and enables the plugin.
-An existing token file and device id are kept when the installer runs again.
+The installer enables the plugin, writes the server URL and username into
+`jukebox.yaml`, and stores the password in the owner-only secret file
+`shared/secrets/jellyfin.json`. An existing token file, device id and signing
+key are kept when the installer runs again.
 In a non-interactive installation set `ENABLE_JELLYFIN=true` together with
 `JELLYFIN_HOST`, `JELLYFIN_USERNAME` and `JELLYFIN_PASSWORD`; see the
 [installation guide](installation.md#non-interactive-installation).
@@ -39,29 +42,42 @@ In a non-interactive installation set `ENABLE_JELLYFIN=true` together with
 
 ```yaml
 # shared/settings/jukebox.yaml
+secrets:
+  path: ../../shared/secrets
+cover_cache:
+  path: ../../shared/cache/covers
 players:
   jellyfin:
     enabled: true
     host: "http://jellyfin.local:8096"
     username: "phoniebox"
-    password: "your-password"
     token_file: ../../shared/settings/jellyfin_token.json
     device_id: ""            # optional: set explicitly on a cloned SD card
+    catalog_cache_file: ../../shared/cache/jellyfin/catalog.sqlite
     catalog_cache_ttl: 300   # optional: seconds the album catalog is cached (default 300)
     request_timeout: 30      # optional: seconds to wait for server responses (default 30)
+    cover_max_size: 300      # optional: maximum cover width/height in pixels (default 300)
+    stream_proxy:
+      bind_address: 127.0.0.1
+      port: 5557
+      public_url: http://127.0.0.1:5557
 ```
 
-The installer writes `catalog_cache_ttl` and `request_timeout` with their
-default values into `jukebox.yaml` automatically, so both keys are always
-present and can be tuned without a code change.
+The password is not part of `jukebox.yaml`. Set it through the installer or
+through **Settings → Jellyfin**, which writes it to the secret store and
+removes any legacy `players.jellyfin.password` entry. The shipped default
+configuration also contains the cache, timeout and stream proxy keys, so they
+are present in a new installation and can be tuned without a code change.
 
-`token_file` holds the access token together with the user name and the device
-id it was issued for, and is created with owner-only permissions. Set
-`device_id` explicitly on a cloned SD card image or when several boxes share
-the same Jellyfin user — the copy then signs in as a device of its own. A
-changed user name or device id makes the box sign in again; a changed password
-alone is not detected, and the existing session stays valid until it is revoked
-in the Jellyfin dashboard.
+`token_file` holds the access token together with the server host, user name
+and device id it was issued for, and is created with owner-only permissions.
+Set `device_id` explicitly on a cloned SD card image or when several boxes
+share the same Jellyfin user — the copy then signs in as a device of its own.
+A changed host, user name, device id or password makes the box sign in again;
+changing the password through Settings or the installer clears the stored
+token. The owner-only secret store also keeps the stream signing key
+(`stream_key`), which keeps stream URLs in the MPD queue stable across
+restarts.
 
 Restart the daemon: `sudo systemctl restart jukebox-daemon`
 
@@ -74,7 +90,9 @@ Open the **Library** page. A **Jellyfin** source tab appears with
 
 The plugin is configured under **Settings → Jellyfin**: server address,
 username, password, catalog cache TTL and request timeout. The password is
-never displayed; enter a new value to change it.
+never displayed; enter a new value to change it. The stream proxy remains on
+the loopback interface unless configured otherwise; see the stream proxy note
+under [Known limitations](#known-limitations).
 
 ### After a restart
 
@@ -83,7 +101,9 @@ after a reboot or a `systemctl restart jukebox-daemon`. The Jellyfin backend
 claims that playback within a few seconds: the Start view then shows the
 track metadata and the album cover from the local cover cache, as before the
 restart. Covers that were downloaded once are reused and are not fetched
-again; only a cover that is still missing is downloaded.
+again; only a cover that is still missing is downloaded. The album catalog is
+persisted in `shared/cache/jellyfin/catalog.sqlite` and covers live in the
+shared cache under `shared/cache/covers`; both are regenerable.
 
 ### Stream start retries
 
@@ -128,20 +148,19 @@ rfid_card_02:
   that is unreachable while the box boots delays that by up to a minute per
   attempt, and the cover itself is then served from the local cache.
 - **Large library (1000+ albums) times out on first open** — building the
-  initial album catalog takes several seconds per page (500 albums). The daemon
-  warms the catalog in the background at start-up and a library request waits
-  at most three seconds for that first fill, so the WebApp is never held for the
-  whole catalog. A request that arrives earlier receives an empty list and the
-  next request is served from the warm cache. If you still see a timeout,
-  check `players.jellyfin.request_timeout` (each page request must finish
-  within it) and that the Jellyfin server is not busy scanning.
+  album catalog takes several seconds per page (500 albums). The daemon warms
+  the catalog in the background at start-up; a library request does not wait
+  for a full fetch and is served from the stored or available catalog while a
+  refresh runs. If you still see a timeout, check
+  `players.jellyfin.request_timeout` (each page request must finish within it)
+  and that the Jellyfin server is not busy scanning.
 
 ## Known limitations
 
 - Playlists are not yet supported (Albums only).
-- The access token is part of the MPD stream URL — MPD cannot send an
-  `Authorization` header — and therefore also appears in MPD's playlist and
-  state file. It is never exposed through any RPC method. Use a dedicated
-  Phoniebox Jellyfin user whose permissions cover only the music library.
+- The stream proxy listens on `127.0.0.1:5557` by default. When MPD runs in a
+  container, configure `stream_proxy.bind_address` and a `public_url` reachable
+  from that container (the Docker override uses `0.0.0.0` and
+  `http://jukebox:5557`). Do not publish port 5557 to the network.
 - Re-adding an item after a library re-scan on the Jellyfin server may change
   its item ID and invalidate previously stored card values.

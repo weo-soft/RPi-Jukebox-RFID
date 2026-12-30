@@ -80,7 +80,6 @@
   * [stop\_autohotspot](#components.hostif.linux.stop_autohotspot)
   * [start\_autohotspot](#components.hostif.linux.start_autohotspot)
   * [hdmi\_power\_down](#components.hostif.linux.hdmi_power_down)
-* [components.playermpd.coverart\_cache\_manager](#components.playermpd.coverart_cache_manager)
 * [components.playermpd](#components.playermpd)
   * [PlayerMPD](#components.playermpd.PlayerMPD)
     * [mpd\_retry\_with\_mutex](#components.playermpd.PlayerMPD.mpd_retry_with_mutex)
@@ -91,7 +90,6 @@
     * [toggle](#components.playermpd.PlayerMPD.toggle)
     * [replay\_if\_stopped](#components.playermpd.PlayerMPD.replay_if_stopped)
     * [play\_card](#components.playermpd.PlayerMPD.play_card)
-    * [flush\_coverart\_cache](#components.playermpd.PlayerMPD.flush_coverart_cache)
     * [get\_folder\_content](#components.playermpd.PlayerMPD.get_folder_content)
     * [play\_folder](#components.playermpd.PlayerMPD.play_folder)
     * [play\_album](#components.playermpd.PlayerMPD.play_album)
@@ -1399,10 +1397,6 @@ Power down HDMI circuits to save power if no display is connected
 This must be done after every reboot
 
 
-<a id="components.playermpd.coverart_cache_manager"></a>
-
-# components.playermpd.coverart\_cache\_manager
-
 <a id="components.playermpd"></a>
 
 # components.playermpd
@@ -1590,18 +1584,6 @@ accordingly.
 
 - `folder`: Folder path relative to music library path
 - `recursive`: Add folder recursively
-
-<a id="components.playermpd.PlayerMPD.flush_coverart_cache"></a>
-
-#### flush\_coverart\_cache
-
-```python
-@plugs.tag
-def flush_coverart_cache()
-```
-
-Deletes the Cover Art Cache
-
 
 <a id="components.playermpd.PlayerMPD.get_folder_content"></a>
 

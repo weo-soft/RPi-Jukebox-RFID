@@ -191,6 +191,19 @@ The Dockerfile is defined to start all Phoniebox related services.
 
 Open <http://localhost:3000> in your browser to see the Web App.
 
+### Shared data and Jellyfin stream proxy
+
+The Compose files mount `shared` into the Jukebox container, so the cover cache
+(`shared/cache/covers`), the Jellyfin catalog
+(`shared/cache/jellyfin/catalog.sqlite`) and the secret store
+(`shared/secrets`) persist on the host. Covers are served by the API server
+from the shared cache; the Web App build directory is not used for them.
+
+`docker/config/jukebox.overrides.yaml` sets the Jellyfin stream proxy to listen
+on `0.0.0.0` and to advertise `http://jukebox:5557`. Port 5557 is not
+published to the host; the MPD container reaches the proxy through the Compose
+network.
+
 On Linux the optional `spotify` Compose profile runs Spotify Soloist. On
 Docker Desktop the receiver runs on the host for LAN discovery. See the
 [Docker Spotify setup](../builders/spotify.md#docker-development-setup) for

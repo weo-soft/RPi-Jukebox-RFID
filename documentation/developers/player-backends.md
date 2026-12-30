@@ -54,9 +54,16 @@ Calls without `provider` route to the default backend, preserving existing
 RFID cards and local paths. Provider integrations must therefore store their
 identifier alongside the stable content URI when creating a card action.
 
-Folder playback, folder browsing, local library updates, and cover-cache
-flushing route to the default backend. Transport controls such as pause, next,
-seek, and volume continue to target the active backend.
+Folder playback, folder browsing, and local library updates route to the
+default backend. The shared cover cache is owned by the coordinator:
+`flush_coverart_cache(provider=None)` flushes one provider or all unpinned
+entries without going through a backend. Transport controls such as pause,
+next, seek, and volume continue to target the active backend.
+
+A backend that streams audio over HTTP must give MPD a stable local URL that
+contains no credentials. The Jellyfin backend signs item URLs through
+`components/jellyfin/stream_proxy.py`; the access token stays inside the API
+client and never enters the MPD queue or published state.
 
 `update(path=None)` and `update_wait(path=None)` accept an optional path
 relative to the MPD music directory. The path is normalized and must stay
@@ -81,6 +88,45 @@ whose `play()` takes no arguments keeps serving every existing call and raises
 an addressable playlist should raise `NotImplementedError` for a `pos` other
 than `None` rather than ignore it, so that the limitation is visible to the
 client instead of looking like a jump that silently did nothing.
+
+## Cover Contract
+
+Backends implement two provider-aware cover methods:
+
+```python
+get_album_cover(albumartist, album, content_uri=None, provider=None) -> dict
+get_track_cover(song_url, provider=None) -> dict
+```
+
+The result is always a JSON-compatible object:
+
+```json
+{
+  "state": "ready",
+  "url": "/cover-cache/<sha256>.jpg",
+  "retry_after": null
+}
+```
+
+`state` is `ready`, `pending`, `missing`, or `error`. A `ready` result carries
+a usable URL, either a shared cache URL or a provider's remote image URL.
+`pending` and `error` include `retry_after` in seconds; `missing` has no URL
+and is terminal for the requested cover version. An unknown provider remains
+an RPC error. Cover lookups never block an RPC thread on the network: the
+shared cache schedules the provider fetcher in its worker pool.
+
+The coordinator owns one `CoverCache` from `jukebox/covercache.py`; player
+initialization creates it and coordinator shutdown closes its workers. A
+provider resolves a source key and version through the cache, which stores
+image bytes once under `cover_cache.path` and can share the same blob between
+providers and local files. Local files use their library-relative path,
+Jellyfin albums use the album id with `ImageTags.Primary` as version, and
+Spotify returns its remote URL as `ready` without a local file.
+
+Cover URLs in catalog entries and player status are ready URLs only; clients
+use the structured cover methods when the URL is `null`. The coordinator's
+`flush_coverart_cache(provider=None)` empties one provider or all unpinned
+entries and leaves other providers untouched.
 
 ## Library Contract
 
@@ -121,8 +167,9 @@ shape:
 ```
 
 `content_uri` must remain stable because playback and RFID assignments retain
-it. `cover_url` may be `None`; cover lookup can instead return either a remote
-URL or a filename from the local cover cache.
+it. `cover_url` is a ready cover URL or `None`; the Web App obtains a missing
+cover through the structured cover API and can start from a remote URL or the
+shared cover cache.
 
 The coordinator combines available sources and items for the overview while
 isolating failures from optional catalogs. A request for one explicit provider
