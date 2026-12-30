@@ -71,8 +71,8 @@ def test_rejects_invalid_backend_registrations():
         ('move', (), ()),
         ('play_single', ('album/song.mp3',), ('album/song.mp3',)),
         ('resume', (), ()),
-        ('get_single_coverart', ('album/song.mp3',), ('album/song.mp3',)),
-        ('get_album_coverart', ('Artist', 'Album'), ('Artist', 'Album')),
+        ('get_track_cover', ('album/song.mp3',), ('album/song.mp3',)),
+        ('get_album_cover', ('Artist', 'Album'), ('Artist', 'Album')),
         ('get_folder_content', ('album',), ('album',)),
         ('play_folder', ('album',), ('album', False)),
         ('play_folder', ('album', True), ('album', True)),
@@ -168,6 +168,53 @@ def test_jellyfin_content_uri_routes_without_provider():
     assert result is sentinel.playback
     play_single.assert_called_once_with('service:jellyfin:track:1')
     assert coordinator.get_active_backend() == 'jellyfin'
+
+
+def test_cover_requests_route_by_provider_and_content_uri():
+    local = backend_with(
+        get_track_cover=Mock(return_value=sentinel.local),
+        get_album_cover=Mock(return_value=sentinel.album),
+    )
+    jellyfin = backend_with(
+        get_track_cover=Mock(return_value=sentinel.jellyfin_track),
+        get_album_cover=Mock(return_value=sentinel.jellyfin_album),
+    )
+    spotify = backend_with(
+        get_track_cover=Mock(return_value=sentinel.spotify_track),
+        get_album_cover=Mock(return_value=sentinel.spotify_album),
+    )
+    coordinator = PlayerCoordinator()
+    coordinator.register_backend('mpd', local)
+    coordinator.register_backend('jellyfin', jellyfin)
+    coordinator.register_backend('spotify', spotify)
+
+    assert coordinator.get_track_cover(
+        'spotify:track:1') is sentinel.spotify_track
+    spotify.get_track_cover.assert_called_once_with('spotify:track:1')
+    assert coordinator.get_track_cover(
+        'album/song.mp3', provider='mpd') is sentinel.local
+    local.get_track_cover.assert_called_once_with('album/song.mp3')
+
+    album_uri = 'service:jellyfin:album:album-1'
+    assert coordinator.get_album_cover(
+        'Artist', 'Album',
+        content_uri=album_uri) is sentinel.jellyfin_album
+    jellyfin.get_album_cover.assert_called_once_with(
+        'Artist', 'Album', album_uri)
+    assert coordinator.get_album_cover(
+        'Artist', 'Album', provider='spotify') is sentinel.spotify_album
+    spotify.get_album_cover.assert_called_once_with('Artist', 'Album')
+
+
+def test_cover_requests_reject_an_unknown_provider():
+    coordinator = PlayerCoordinator()
+    coordinator.register_backend('mpd', backend_with())
+
+    with pytest.raises(KeyError, match='Unknown player backend'):
+        coordinator.get_track_cover('album/song.mp3', provider='missing')
+    with pytest.raises(KeyError, match='Unknown player backend'):
+        coordinator.get_album_cover(
+            'Artist', 'Album', provider='missing')
 
 
 def test_switch_updates_optional_backend_activation_state():

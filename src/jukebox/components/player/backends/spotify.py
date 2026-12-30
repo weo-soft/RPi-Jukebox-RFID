@@ -159,16 +159,25 @@ class SpotifyPlayer:
         self._start_playback(body)
         self._poll_status()
 
-    def get_single_coverart(self, song_url):
-        return self.catalog.get_song(song_url).get('cover_url')
+    @staticmethod
+    def _remote_cover(url):
+        if not url:
+            return {'state': 'missing', 'url': None, 'retry_after': None}
+        return {'state': 'ready', 'url': url, 'retry_after': None}
 
-    def get_album_coverart(self, albumartist, album, content_uri=None):
+    def get_track_cover(self, song_url, provider=None):
+        url = self.catalog.get_song(song_url).get('cover_url')
+        return self._remote_cover(url)
+
+    def get_album_cover(self, albumartist, album, content_uri=None,
+                        provider=None):
         songs = self.catalog.list_songs(
             content_uri,
             albumartist=albumartist,
             album=album,
         )
-        return songs[0].get('cover_url') if songs else None
+        return self._remote_cover(
+            songs[0].get('cover_url') if songs else None)
 
     def playerstatus(self):
         return self._status

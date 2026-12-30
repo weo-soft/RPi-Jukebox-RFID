@@ -489,7 +489,7 @@ class JellyfinBackend:
             'item_id': item['Id'],
             # Parent album id: covers are cached per album (one file per album,
             # identical artwork for every track), see _normalize_status and
-            # get_single_coverart.
+            # get_track_cover.
             'album_id': item.get('AlbumId', ''),
             'image_tag': self._primary_image_tag(item),
         }
@@ -752,25 +752,6 @@ class JellyfinBackend:
             return CoverResult('missing').as_dict()
         return self._album_cover_result(album_id).as_dict()
 
-    @staticmethod
-    def _legacy_cover_name(result):
-        if result.state == 'ready' and result.url:
-            return result.url.rsplit('/', 1)[-1]
-        return None
-
-    def get_single_coverart(self, song_url, provider=None):
-        return self._legacy_cover_name(
-            self._track_cover_for_url(song_url))
-
-    def get_album_coverart(self, albumartist, album, content_uri=None,
-                           provider=None):
-        album_id = (self._content_uri_to_album_id(content_uri)
-                    or self._find_album_id(albumartist, album))
-        if not album_id:
-            return None
-        return self._legacy_cover_name(
-            self._album_cover_result(album_id))
-
     def _cover_url(self, item_id):
         result = self._peek_album_cover(item_id)
         return result.url if result.state == 'ready' else None
@@ -891,8 +872,10 @@ class JellyfinBackend:
     def stop(self):
         return self._mpd.stop()
 
-    def play(self):
-        return self._mpd.play()
+    def play(self, pos=None):
+        if pos is None:
+            return self._mpd.play()
+        return self._mpd.play(pos)
 
     def pause(self, state=1):
         return self._mpd.pause(state)

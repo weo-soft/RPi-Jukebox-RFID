@@ -125,7 +125,6 @@ IMAGE_CONTENT_TYPES = {
     '.webp': 'image/webp',
     '.gif': 'image/gif',
 }
-LEGACY_COVER_PENDING = 'CACHE_PENDING'
 
 
 def _image_content_type(path):
@@ -243,14 +242,6 @@ def _track_cover_version(audio_path):
         parts.append(
             f'{path.name}:{cover_stat.st_mtime_ns}:{cover_stat.st_size}')
     return '|'.join(parts)
-
-
-def _legacy_cover_name(result):
-    if result.state == 'ready' and result.url:
-        return result.url.rsplit('/', 1)[-1]
-    if result.state == 'missing':
-        return ''
-    return LEGACY_COVER_PENDING
 
 
 logger = logging.getLogger('jb.PlayerMPD')
@@ -788,18 +779,6 @@ class PlayerMPD:
         if not song_list:
             return CoverResult('missing').as_dict()
         return self._track_cover_result(song_list[0].get('file')).as_dict()
-
-    @plugs.tag
-    def get_single_coverart(self, song_url):
-        return _legacy_cover_name(self._track_cover_result(song_url))
-
-    @plugs.tag
-    def get_album_coverart(self, albumartist: str, album: str):
-        song_list = self.list_songs_by_artist_and_album(albumartist, album)
-        if not song_list:
-            return ''
-        return _legacy_cover_name(
-            self._track_cover_result(song_list[0].get('file')))
 
     @plugs.tag
     def get_folder_content(self, folder: str):

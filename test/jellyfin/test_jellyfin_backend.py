@@ -280,7 +280,7 @@ def test_list_library_items_does_not_enqueue_missing_covers(cover_cache):
     items = backend.list_library_items(['album'])
 
     # Listing the catalog must not trigger a bulk cover download; the
-    # WebApp requests each missing cover on demand via get_album_coverart.
+    # WebApp requests each missing cover on demand via get_album_cover.
     assert items[0]['cover_url'] is None
     api.get_coverart.assert_not_called()
     assert cover_cache.stats()['entries'] == 0
@@ -1254,46 +1254,17 @@ def test_unresolvable_track_metadata_is_retried_after_cooldown(cover_cache):
     assert status['file'] == f'{TRACK_URI_PREFIX}track-1'
 
 
-def test_legacy_album_cover_api_returns_the_cached_filename(cover_cache):
-    api = make_api()
-    backend = make_backend(api, cover_cache=cover_cache)
-    prime_catalog(backend, [album_item(ImageTags={'Primary': 'tag-1'})])
-
-    assert backend.get_album_coverart(
-        None, None, content_uri=f'{ALBUM_URI_PREFIX}album-1') is None
-    wait_for_cover(
-        cover_cache, 'jellyfin', 'jellyfin:album:album-1', 'tag-1')
-
-    assert backend.get_album_coverart(
-        None, None, content_uri=f'{ALBUM_URI_PREFIX}album-1') == (
-            f'{hashlib.sha256(COVER_IMAGE).hexdigest()}.jpg')
-
-
-def test_legacy_track_cover_api_uses_the_album_cover(cover_cache):
-    api = make_api()
-    backend = make_backend(api, cover_cache=cover_cache)
-    prime_catalog(backend, [album_item(ImageTags={'Primary': 'tag-1'})])
-    backend._remember_track(backend._track_info(track_item()))
-
-    assert backend.get_single_coverart(f'{TRACK_URI_PREFIX}track-1') is None
-    wait_for_cover(
-        cover_cache, 'jellyfin', 'jellyfin:album:album-1', 'tag-1')
-
-    assert backend.get_single_coverart(f'{TRACK_URI_PREFIX}track-1') == (
-        f'{hashlib.sha256(COVER_IMAGE).hexdigest()}.jpg')
-    api.get_coverart.assert_called_once_with('album-1', max_size=300)
-
-
-def test_legacy_cover_api_resolves_a_raw_stream_url(cover_cache):
+def test_track_cover_resolves_a_raw_stream_url(cover_cache):
     api = make_api()
     backend = make_backend(api, cover_cache=cover_cache)
     prime_catalog(backend, [album_item(ImageTags={'Primary': 'tag-1'})])
     backend._remember_track(backend._track_info(track_item()))
     seed_album_cover(cover_cache, 'album-1', 'tag-1')
 
-    assert backend.get_single_coverart(
-        STREAM_URL.format(item_id='track-1')) == (
-            f'{hashlib.sha256(COVER_IMAGE).hexdigest()}.jpg')
+    result = backend.get_track_cover(STREAM_URL.format(item_id='track-1'))
+
+    assert result == {
+        'state': 'ready', 'url': cached_cover_url(), 'retry_after': None}
     api.get_coverart.assert_not_called()
 
 
@@ -1659,6 +1630,15 @@ def test_transport_controls_delegate_to_mpd():
     mpd.get_volume.assert_called_once_with()
     mpd.set_volume.assert_called_once_with(33)
     mpd.get_player_type_and_version.assert_called_once_with()
+
+
+def test_play_passes_the_playlist_position_to_mpd():
+    mpd = make_mpd()
+    backend = make_backend(mpd=mpd)
+
+    backend.play(0)
+
+    mpd.play.assert_called_once_with(0)
 
 
 def test_replay_restarts_current_track():

@@ -278,15 +278,15 @@ class PlayerCoordinator:
             return self._call_backend(backend, 'play_folder', folder, recursive)
 
     @plugs.tag
-    def get_single_coverart(self, song_url, provider=None):
+    def get_track_cover(self, song_url, provider=None):
         return self._call_named(
             self._content_backend_name(provider, song_url),
-            'get_single_coverart',
+            'get_track_cover',
             song_url,
         )
 
     @plugs.tag
-    def get_album_coverart(
+    def get_album_cover(
             self,
             albumartist: str,
             album: str,
@@ -294,7 +294,7 @@ class PlayerCoordinator:
             provider=None):
         backend_name = self._content_backend_name(provider, content_uri)
         args = (albumartist, album, content_uri) if content_uri else (albumartist, album)
-        return self._call_named(backend_name, 'get_album_coverart', *args)
+        return self._call_named(backend_name, 'get_album_cover', *args)
 
     @plugs.tag
     def flush_coverart_cache(self, provider=None):

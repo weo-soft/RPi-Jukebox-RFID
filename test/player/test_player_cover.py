@@ -130,31 +130,14 @@ def test_folder_cover_is_used_without_embedded_artwork(local_backend):
         'retry_after': None}
 
 
-def test_track_without_any_cover_is_missing_and_legacy_api_returns_empty(
-        local_backend):
+def test_track_without_any_cover_is_missing(local_backend):
     write_audio(local_backend, 'album/track.mp3')
     backend = local_backend.backend
-    backend.list_songs_by_artist_and_album = Mock(return_value=[])
 
     result = wait_for_result(
         lambda: backend.get_track_cover('album/track.mp3'))
 
     assert result == {'state': 'missing', 'url': None, 'retry_after': None}
-    assert backend.get_single_coverart('album/track.mp3') == ''
-    assert backend.get_album_coverart('Artist', 'Album') == ''
-
-
-def test_legacy_api_returns_the_cached_filename(local_backend):
-    audio = write_audio(local_backend, 'album/track.mp3')
-    write_folder_cover(audio, JPEG_A)
-    backend = local_backend.backend
-
-    result = wait_for_result(
-        lambda: backend.get_track_cover('album/track.mp3'))
-
-    assert result['url'] == cached_url(JPEG_A)
-    assert backend.get_single_coverart('album/track.mp3') == (
-        f'{hashlib.sha256(JPEG_A).hexdigest()}.jpg')
 
 
 def test_changing_a_folder_cover_invalidates_the_cache_entry(local_backend):

@@ -480,6 +480,54 @@ def test_play_by_queue_position_is_unsupported_on_spotify():
         player.play(0)
 
 
+def test_track_cover_returns_the_remote_url():
+    player = SpotifyPlayer.__new__(SpotifyPlayer)
+    player.catalog = SimpleNamespace(get_song=Mock(return_value={
+        'cover_url': 'https://images/track.jpg',
+    }))
+
+    result = player.get_track_cover('spotify:track:track-id')
+
+    assert result == {
+        'state': 'ready',
+        'url': 'https://images/track.jpg',
+        'retry_after': None,
+    }
+    player.catalog.get_song.assert_called_once_with('spotify:track:track-id')
+
+
+def test_album_cover_returns_the_remote_url():
+    player = SpotifyPlayer.__new__(SpotifyPlayer)
+    player.catalog = SimpleNamespace(list_songs=Mock(return_value=[
+        {'cover_url': 'https://images/album.jpg'},
+    ]))
+
+    result = player.get_album_cover(
+        'Artist', 'Album', 'spotify:album:album-id')
+
+    assert result == {
+        'state': 'ready',
+        'url': 'https://images/album.jpg',
+        'retry_after': None,
+    }
+    player.catalog.list_songs.assert_called_once_with(
+        'spotify:album:album-id', albumartist='Artist', album='Album')
+
+
+def test_missing_spotify_cover_is_reported_without_a_url():
+    player = SpotifyPlayer.__new__(SpotifyPlayer)
+    player.catalog = SimpleNamespace(
+        get_song=Mock(return_value={'cover_url': None}),
+        list_songs=Mock(return_value=[]),
+    )
+
+    assert player.get_track_cover('spotify:track:track-id') == {
+        'state': 'missing', 'url': None, 'retry_after': None}
+    assert player.get_album_cover(
+        'Artist', 'Album', 'spotify:album:album-id') == {
+            'state': 'missing', 'url': None, 'retry_after': None}
+
+
 def test_player_transfers_to_connect_device_before_starting_context(monkeypatch):
     monkeypatch.setattr(
         spotify_backend.multitimer,
