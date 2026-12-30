@@ -10,6 +10,7 @@ const SUBSCRIPTIONS = [
   'host.timer.cputemp',
   'host.temperature.cpu',
   'playerstatus',
+  'usb.storage',
   'rfid.card_id',
   'timers.timer_fade_volume',
   'timers.timer_idle_shutdown',

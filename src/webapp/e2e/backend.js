@@ -1,3 +1,24 @@
+const usbStorageStatus = {
+  service_available: true,
+  mounts: [
+    {
+      uuid: 'ABCD-1234',
+      label: 'MUSIC',
+      device: '/dev/sdb1',
+      fs_type: 'vfat',
+      read_only: false,
+      size_bytes: 32000000000,
+      free_bytes: 31000000000,
+      state: 'mounted',
+    },
+  ],
+  errors: [],
+  mount_root: '/home/phoniebox/RPi-Jukebox-RFID/shared/audiofolders/usb',
+  poll_interval_seconds: 2,
+  debounce_seconds: 2,
+  configuration_mismatch: false,
+};
+
 export const rpcResults = {
   get_app_settings: { show_covers: false },
   get_button_settings: {
@@ -52,6 +73,7 @@ export const rpcResults = {
     running: false,
   },
   get_volume: 42,
+  get_status: usbStorageStatus,
   get_single_coverart: 'test-cover.png',
   list_albums: [
     { albumartist: 'Daft Punk', album: ['Discovery', 'Random Access Memories'] },
@@ -75,6 +97,7 @@ export const rpcResults = {
       func: 'play',
     },
   },
+  unmount: { ok: true },
 };
 
 export const socketEvents = {
@@ -106,6 +129,7 @@ export const socketEvents = {
     title: 'One More Time',
   },
   'volume.level': { mute: false, volume: 42 },
+  'usb.storage': usbStorageStatus,
 };
 
 export async function mockBackend(
@@ -132,6 +156,7 @@ export async function mockBackend(
   const libraryCalls = [];
   const rpcCalls = [];
   let spotifyLibraryState = { mode: 'account', items: [] };
+  let usbStorageMounted = true;
   const subscribedTopics = new Set();
   // The card database of the mock follows registrations and deletions, and the
   // event cache keeps the last value of every published topic - the broker of
@@ -255,6 +280,16 @@ export async function mockBackend(
 
     const key = payload.method || payload.plugin;
     let result = rpcResults[key] ?? null;
+    if (key === 'get_status') {
+      result = {
+        ...usbStorageStatus,
+        mounts: usbStorageMounted ? usbStorageStatus.mounts : [],
+      };
+    }
+    if (key === 'unmount') {
+      usbStorageMounted = false;
+      result = { ok: true };
+    }
     if (key === 'list_cards') {
       result = cardEntries;
     }
