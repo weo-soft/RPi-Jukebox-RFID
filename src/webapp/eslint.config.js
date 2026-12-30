@@ -10,6 +10,7 @@ export default [
       'coverage/**',
       'node_modules/**',
       'playwright-report/**',
+      'scratch*/**',
       'test-results/**',
     ],
   },
