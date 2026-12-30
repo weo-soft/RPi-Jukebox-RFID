@@ -76,6 +76,8 @@ def running_proxy(tmp_path):
         port=port,
         public_url=f'http://127.0.0.1:{port}',
         secret_store=SecretStore('jellyfin', tmp_path / 'secrets'),
+        upstream_retry_window=0.05,
+        upstream_retry_delay=0.01,
     )
     proxy.start()
     yield proxy, api
@@ -290,8 +292,67 @@ def test_upstream_failure_returns_bad_gateway(running_proxy, caplog):
 
     assert status == 502
     assert body == b''
+    assert len(api.calls) > 1
     assert 'upstream unavailable' in caplog.text
     assert 'secret-token' not in caplog.text
+
+
+def test_upstream_failure_is_retried_until_it_recovers(running_proxy):
+    proxy, api = running_proxy
+    attempts = []
+
+    def flaky(item_id, range_header):
+        attempts.append(item_id)
+        if len(attempts) == 1:
+            raise RuntimeError('temporary upstream failure')
+        return FakeUpstreamResponse(
+            headers={'Content-Type': 'audio/mpeg', 'Content-Length': '5'},
+            body=b'audio')
+
+    api.response_factory = flaky
+
+    status, headers, body = http_request(
+        proxy, 'GET', proxy.url_for_item('track-1'))
+
+    assert status == 200
+    assert headers['content-type'] == 'audio/mpeg'
+    assert body == b'audio'
+    assert len(attempts) == 2
+
+
+def test_upstream_server_error_is_retried(running_proxy):
+    proxy, api = running_proxy
+    first = FakeUpstreamResponse(status=502)
+    second = FakeUpstreamResponse(
+        headers={'Content-Type': 'audio/mpeg', 'Content-Length': '5'},
+        body=b'audio')
+    api.responses = [first, second]
+
+    status, headers, body = http_request(
+        proxy, 'GET', proxy.url_for_item('track-1'))
+
+    assert status == 200
+    assert body == b'audio'
+    assert first.closed is True
+    assert len(api.calls) == 2
+
+
+def test_not_found_response_is_forwarded_without_retry(running_proxy):
+    proxy, api = running_proxy
+    api.responses = [FakeUpstreamResponse(status=404)]
+
+    status, headers, body = http_request(
+        proxy, 'GET', proxy.url_for_item('track-1'))
+
+    assert status == 404
+    assert len(api.calls) == 1
+
+
+def test_upstream_retry_window_exceeds_the_watchdog_start_timeout():
+    from components.jellyfin.jellyfin_backend import STREAM_START_TIMEOUT
+    from components.jellyfin.stream_proxy import STREAM_UPSTREAM_RETRY_WINDOW
+
+    assert STREAM_UPSTREAM_RETRY_WINDOW > STREAM_START_TIMEOUT
 
 
 @pytest.mark.parametrize(

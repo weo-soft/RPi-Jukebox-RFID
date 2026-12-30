@@ -11,7 +11,10 @@ import hmac
 import logging
 import re
 import secrets
+import select
+import socket
 import threading
+import time
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -28,6 +31,8 @@ ITEM_ID_PATTERN = re.compile(r'^[A-Za-z0-9_-]+$')
 LEGACY_STREAM_URL_RE = re.compile(
     r'^https?://[^?#]+?/Audio/(?P<item_id>[^/?#]+)/stream(?:\?|$)')
 STREAM_CHUNK_SIZE = 64 * 1024
+STREAM_UPSTREAM_RETRY_WINDOW = 30.0
+STREAM_UPSTREAM_RETRY_DELAY = 1.0
 LEGACY_CLEANUP_RETRY_SECONDS = 5.0
 _FORWARDED_HEADERS = (
     'Content-Type', 'Content-Length', 'Content-Range', 'Accept-Ranges')
@@ -45,7 +50,9 @@ class JellyfinStreamProxy:
     """Threaded loopback HTTP server that streams signed Jellyfin items."""
 
     def __init__(self, api, *, bind_address='127.0.0.1', port=5557,
-                 public_url='http://127.0.0.1:5557', secret_store=None):
+                 public_url='http://127.0.0.1:5557', secret_store=None,
+                 upstream_retry_window=STREAM_UPSTREAM_RETRY_WINDOW,
+                 upstream_retry_delay=STREAM_UPSTREAM_RETRY_DELAY):
         self.api = api
         self.bind_address = bind_address
         self.port = int(port)
@@ -57,6 +64,10 @@ class JellyfinStreamProxy:
         self._key_lock = threading.Lock()
         self._stream_key = None
         self._state_lock = threading.Lock()
+        self.upstream_retry_window = max(
+            0.0, float(upstream_retry_window))
+        self.upstream_retry_delay = max(
+            0.0, float(upstream_retry_delay))
         self._server = None
         self._thread = None
 
@@ -194,26 +205,90 @@ class _StreamProxyHandler(BaseHTTPRequestHandler):
         if item_id is None:
             self._send_empty(404)
             return
-        try:
-            response = self.server.proxy.api.open_stream(
-                item_id, range_header=self.headers.get('Range'))
-        except Exception as error:
-            logger.warning(
-                "Could not open the Jellyfin stream: %s", error)
-            close_session = getattr(
-                self.server.proxy.api, 'close_stream_session', None)
-            if callable(close_session):
-                close_session()
-            self._send_empty(502)
+        response = self._open_upstream(item_id)
+        if response is None:
+            if not self._client_disconnected():
+                self._send_empty(502)
             return
         try:
             self._send_upstream(response, include_body)
         finally:
-            response.close()
-            close_session = getattr(
-                self.server.proxy.api, 'close_stream_session', None)
-            if callable(close_session):
-                close_session()
+            self._close_upstream(response)
+
+    def _open_upstream(self, item_id):
+        """Open the upstream response, retrying while the client waits.
+
+        An immediate HTTP error would make MPD advance to the next queue
+        entry. Keeping the request open lets the Jellyfin backend's watchdog
+        stop and retry this entry after its start timeout.
+        """
+        api = self.server.proxy.api
+        range_header = self.headers.get('Range')
+        deadline = time.monotonic() + self.server.proxy.upstream_retry_window
+        warned = False
+        while True:
+            if self._client_disconnected():
+                return None
+            try:
+                response = api.open_stream(
+                    item_id, range_header=range_header)
+            except Exception as error:
+                self._close_upstream(None)
+                if not warned:
+                    logger.warning(
+                        "Could not open the Jellyfin stream; retrying while "
+                        "the client waits: %s", error)
+                    warned = True
+            else:
+                if response.status_code < 500:
+                    return response
+                if not warned:
+                    logger.warning(
+                        "Could not open the Jellyfin stream; retrying while "
+                        "the client waits: upstream HTTP %s",
+                        response.status_code)
+                    warned = True
+                self._close_upstream(response)
+            if time.monotonic() >= deadline:
+                return None
+            if not self._wait_for_retry(min(
+                    self.server.proxy.upstream_retry_delay,
+                    max(0.0, deadline - time.monotonic()))):
+                return None
+
+    def _wait_for_retry(self, seconds):
+        deadline = time.monotonic() + seconds
+        while True:
+            if self._client_disconnected():
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return True
+            time.sleep(min(0.1, remaining))
+
+    def _client_disconnected(self):
+        try:
+            readable, _, _ = select.select(
+                [self.connection], [], [], 0)
+        except (OSError, TypeError, ValueError):
+            return True
+        if not readable:
+            return False
+        try:
+            return self.connection.recv(1, socket.MSG_PEEK) == b''
+        except OSError:
+            return True
+
+    def _close_upstream(self, response):
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+        close_session = getattr(
+            self.server.proxy.api, 'close_stream_session', None)
+        if callable(close_session):
+            close_session()
 
     def _send_empty(self, status):
         self.send_response(status)
