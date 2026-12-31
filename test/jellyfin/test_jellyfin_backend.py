@@ -1519,6 +1519,37 @@ def test_restore_stops_mpd_when_the_saved_intent_is_stopped(
     mpd.stop.assert_called_once_with()
 
 
+def test_a_finished_album_is_not_restarted_after_a_restart(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(jellyfin_backend, 'RESTORE_POLL_INTERVAL', 0.01)
+    state_file = tmp_path / 'playback_state.json'
+    backend, mpd, clock = make_watchdog_backend(state_file)
+    backend.play()
+    backend._watchdog_tick(watchdog_status(song='16', playlistlength='17'))
+    clock.advance(1.0)
+    backend._watchdog_tick({'state': 'stop'})
+    assert json.loads(state_file.read_text(encoding='utf-8')) == {
+        'state': 'stopped'}
+
+    restored_mpd = make_mpd()
+    restored_mpd.mpd_status = {
+        'file': STREAM_URL.format(item_id='track-1'),
+        'state': 'stop',
+        'song': '0',
+        'playlistlength': '17',
+    }
+    restored = make_backend(
+        make_api(), restored_mpd, playback_state_file=state_file)
+    adopted = threading.Event()
+
+    restored.start_restore(adopted.set)
+
+    assert adopted.wait(5.0)
+    restored._active = True
+    restored._watchdog_tick(restored_mpd.mpd_status)
+    restored_mpd.play.assert_not_called()
+
+
 def test_restore_does_not_claim_playback_started_in_this_process(
         monkeypatch):
     monkeypatch.setattr(jellyfin_backend, 'RESTORE_POLL_INTERVAL', 0.01)
