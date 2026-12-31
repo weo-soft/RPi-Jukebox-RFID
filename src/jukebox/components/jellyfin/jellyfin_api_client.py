@@ -9,6 +9,7 @@ user only ever sees the content that user is allowed to access.
 """
 
 import logging
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
@@ -18,6 +19,10 @@ import requests
 
 import jukebox
 from jukebox.covercache import CoverImage, CoverNotFound
+from .endpoint_resolver import (
+    JellyfinEndpointResolver,
+    normalize_jellyfin_host,
+)
 
 
 logger = logging.getLogger('jb.player.jellyfin')
@@ -65,6 +70,20 @@ JELLYFIN_ADDRESS_COMBINATIONS = (
     ('http', 8920),
     ('https', 8096),
 )
+
+#: HTTP status codes that indicate a gateway failure of one address. The
+#: request is repeated against the next configured address.
+RETRYABLE_STATUS_CODES = frozenset({502, 503, 504})
+
+#: Transport failures that make trying the next configured address useful.
+_TRANSPORT_ERRORS = (
+    requests.ConnectionError,
+    requests.Timeout,
+    requests.exceptions.ChunkedEncodingError,
+)
+
+#: Userinfo component of a base URL; it is removed before an address is logged.
+_USERINFO_PATTERN = re.compile(r'(?<=//)[^/@]+@')
 
 
 class JellyfinAuthError(requests.RequestException):
@@ -258,6 +277,9 @@ class JellyfinApiClient:
     """Small authenticated client for the Jellyfin 12 REST API.
 
     :param host: Base URL of the Jellyfin server (e.g. http://jellyfin.local:8096).
+    :param fallback_host: Optional second base URL for the same Jellyfin server.
+        It is used when the preferred address cannot be reached on the
+        transport layer.
     :param username: Jellyfin user name used for the login flow.
     :param password: Password belonging to username.
     :param session: Optional requests.Session; tests inject a fake one.
@@ -268,15 +290,14 @@ class JellyfinApiClient:
         DEFAULT_DEVICE_ID when omitted.
     """
 
-    def __init__(self, host, username='', password='', *, session=None,
-                 timeout=DEFAULT_TIMEOUT, token_store=None, device_id=None,
-                 stream_session_factory=None):
-        host = (host or '').strip()
-        # A scheme-less host (e.g. "192.168.178.26:8096") is treated as plain
-        # HTTP so that requests can build a valid URL.
-        if host and '://' not in host:
-            host = f'http://{host}'
-        self.host = host.rstrip('/')
+    def __init__(self, host, username='', password='', *, fallback_host='',
+                 session=None, timeout=DEFAULT_TIMEOUT, token_store=None,
+                 device_id=None, stream_session_factory=None):
+        self.host = normalize_jellyfin_host(host)
+        self.fallback_host = normalize_jellyfin_host(fallback_host)
+        self._resolver = JellyfinEndpointResolver(
+            self.host, self.fallback_host)
+        self._has_fallback = len(self._resolver.addresses) > 1
         self.username = username or ''
         self.password = password or ''
         self._access_token = None
@@ -317,6 +338,109 @@ class JellyfinApiClient:
         return self._user_id
 
     # ------------------------------------------------------------------
+    # Request address selection
+    # ------------------------------------------------------------------
+
+    def _request_timeout(self):
+        """Return the timeout for one request attempt.
+
+        With a fallback address, the connection attempt is bounded so an
+        unreachable preferred address cannot hold up the first request for
+        the full read timeout. Without one, the configured timeout is used
+        unchanged.
+        """
+        if self._has_fallback:
+            return (min(3.0, self.timeout), self.timeout)
+        return self.timeout
+
+    @staticmethod
+    def _discard_response(response):
+        """Close a response that will not be returned to the caller."""
+        if response is None:
+            return
+        try:
+            response.close()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _masked_address(base_url):
+        """Return a base URL without a userinfo component for log output."""
+        if not base_url:
+            return ''
+        return _USERINFO_PATTERN.sub('', base_url)
+
+    def _walk_candidates(self, send, *, read_body=False):
+        """Run ``send`` against the candidate addresses until one answers.
+
+        ``send`` receives a base URL and returns a response. Connection
+        failures, timeouts, gateway status codes and, for buffered responses,
+        a transport failure while reading the body move on to the next
+        candidate. A response that is not retried is returned unchanged so
+        the caller can handle its status as before.
+        """
+        last_error = None
+        last_response = None
+        for base_url in self._resolver.candidates():
+            if base_url != self.host:
+                logger.info(
+                    'Jellyfin fallback address %s is used',
+                    self._masked_address(base_url))
+            response = None
+            try:
+                response = send(base_url)
+                if response.status_code in RETRYABLE_STATUS_CODES:
+                    self._resolver.mark_unreachable(base_url)
+                    self._discard_response(last_response)
+                    last_response = response
+                    last_error = None
+                    continue
+                if read_body:
+                    response.content
+            except _TRANSPORT_ERRORS as error:
+                self._resolver.mark_unreachable(base_url)
+                self._discard_response(last_response)
+                self._discard_response(response)
+                last_response = None
+                last_error = error
+                continue
+            self._resolver.mark_reachable(base_url)
+            self._discard_response(last_response)
+            return response
+        if last_error is not None:
+            self._discard_response(last_response)
+            raise last_error
+        if last_response is not None:
+            return last_response
+        raise requests.ConnectionError(
+            'No Jellyfin server address is configured')
+
+    def _get_buffered(self, path, params=None):
+        """GET ``path`` and read the buffered body through the send layer."""
+        def send(base_url):
+            return self._session.get(
+                f'{base_url}{path}',
+                params=params,
+                timeout=self._request_timeout(),
+            )
+        return self._walk_candidates(send, read_body=True)
+
+    def _get_stream(self, path, session, headers):
+        """GET ``path`` with a streamed body through the send layer.
+
+        The address selection ends when the response headers arrive; a
+        transport failure after the first body byte is not retried.
+        """
+        def send(base_url):
+            return session.get(
+                f'{base_url}{path}',
+                headers=headers,
+                stream=True,
+                timeout=self._request_timeout(),
+            )
+        return self._walk_candidates(send)
+
+    # ------------------------------------------------------------------
     # Authentication
     # ------------------------------------------------------------------
 
@@ -337,10 +461,13 @@ class JellyfinApiClient:
         if not self.username or not self.password:
             logger.error('Jellyfin login requires a username and a password')
             return False
-        response = self._session.post(
-            f'{self.host}/Users/AuthenticateByName',
-            json={'Username': self.username, 'Pw': self.password},
-            timeout=self.timeout,
+        response = self._walk_candidates(
+            lambda base_url: self._session.post(
+                f'{base_url}/Users/AuthenticateByName',
+                json={'Username': self.username, 'Pw': self.password},
+                timeout=self._request_timeout(),
+            ),
+            read_body=True,
         )
         if response.status_code in (401, 403):
             logger.error(
@@ -439,14 +566,12 @@ class JellyfinApiClient:
     def _get_json(self, path: str, params=None) -> dict:
         """Run a GET request and return the decoded JSON body."""
         self._ensure_auth()
-        url = f'{self.host}{path}'
         rejected_token = self._access_token
-        response = self._session.get(url, params=params, timeout=self.timeout)
+        response = self._get_buffered(path, params=params)
         if response.status_code == 401 and self._refresh_auth(rejected_token):
             # The token was revoked server side or came from a stale token
             # file; retry once with a fresh one.
-            response = self._session.get(
-                url, params=params, timeout=self.timeout)
+            response = self._get_buffered(path, params=params)
         response.raise_for_status()
         return response.json()
 
@@ -558,25 +683,17 @@ class JellyfinApiClient:
         client and never appears in a URL or log message.
         """
         self._ensure_auth()
-        url = (
-            f'{self.host}/Audio/{quote(item_id, safe="")}/stream'
+        path = (
+            f'/Audio/{quote(item_id, safe="")}/stream'
             '?static=true')
         session = self._stream_session()
         rejected_token = self._access_token
-        response = session.get(
-            url,
-            headers=self._stream_headers(range_header),
-            stream=True,
-            timeout=self.timeout,
-        )
+        response = self._get_stream(
+            path, session, self._stream_headers(range_header))
         if response.status_code == 401 and self._refresh_auth(rejected_token):
             first_response = response
-            response = session.get(
-                url,
-                headers=self._stream_headers(range_header),
-                stream=True,
-                timeout=self.timeout,
-            )
+            response = self._get_stream(
+                path, session, self._stream_headers(range_header))
             first_response.close()
         return response
 
@@ -616,7 +733,19 @@ class JellyfinApiClient:
         instead of being appended to the old partial file.
         """
         self._ensure_auth()
-        url = f'{self.host}/Items/{quote(item_id, safe="")}/Download'
+        path = f'/Items/{quote(item_id, safe="")}/Download'
+        session = self._stream_session()
+        rejected_token = self._access_token
+        response = self._get_stream(
+            path, session, self._download_headers(range_start, etag))
+        if response.status_code == 401 and self._refresh_auth(rejected_token):
+            first_response = response
+            response = self._get_stream(
+                path, session, self._download_headers(range_start, etag))
+            first_response.close()
+        return response
+
+    def _download_headers(self, range_start=None, etag=None):
         headers = {
             'Authorization': _auth_header(
                 self._device_id, self._access_token),
@@ -625,26 +754,7 @@ class JellyfinApiClient:
             headers['Range'] = f'bytes={int(range_start)}-'
         if etag:
             headers['If-Range'] = str(etag)
-        session = self._stream_session()
-        rejected_token = self._access_token
-        response = session.get(
-            url,
-            headers=headers,
-            stream=True,
-            timeout=self.timeout,
-        )
-        if response.status_code == 401 and self._refresh_auth(rejected_token):
-            first_response = response
-            headers['Authorization'] = _auth_header(
-                self._device_id, self._access_token)
-            response = session.get(
-                url,
-                headers=headers,
-                stream=True,
-                timeout=self.timeout,
-            )
-            first_response.close()
-        return response
+        return headers
 
     def close_stream_session(self):
         """Close the streaming session belonging to the calling thread."""
@@ -659,14 +769,14 @@ class JellyfinApiClient:
     def get_coverart(self, item_id: str, max_size: int = 300) -> CoverImage:
         """Download the primary cover image of an item."""
         self._ensure_auth()
-        url = (
-            f'{self.host}/Items/{item_id}/Images/Primary'
+        path = (
+            f'/Items/{item_id}/Images/Primary'
             f'?maxHeight={max_size}&maxWidth={max_size}'
         )
         rejected_token = self._access_token
-        response = self._session.get(url, timeout=self.timeout)
+        response = self._get_buffered(path)
         if response.status_code == 401 and self._refresh_auth(rejected_token):
-            response = self._session.get(url, timeout=self.timeout)
+            response = self._get_buffered(path)
         if response.status_code == 404:
             raise CoverNotFound(f'Item {item_id} has no cover art')
         response.raise_for_status()

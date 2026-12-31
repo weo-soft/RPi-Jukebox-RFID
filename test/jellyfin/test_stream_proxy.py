@@ -8,7 +8,10 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 import pytest
+import requests
 
+from components.jellyfin.jellyfin_api_client import JellyfinApiClient
+from components.jellyfin.jellyfin_token_store import JellyfinTokenStore
 from components.jellyfin.stream_proxy import (
     JellyfinStreamProxy,
     LegacyQueueCleanup,
@@ -335,6 +338,99 @@ def test_upstream_server_error_is_retried(running_proxy):
     assert body == b'audio'
     assert first.closed is True
     assert len(api.calls) == 2
+
+
+def test_upstream_body_failure_does_not_retry(running_proxy):
+    proxy, api = running_proxy
+
+    class BreakingResponse(FakeUpstreamResponse):
+        def iter_content(self, chunk_size=1):
+            yield b'audio'
+            raise ConnectionError('connection lost')
+
+    api.responses = [BreakingResponse(
+        headers={'Content-Type': 'audio/mpeg', 'Content-Length': '5'})]
+
+    status, headers, body = http_request(
+        proxy, 'GET', proxy.url_for_item('track-1'))
+
+    assert status == 200
+    assert headers['content-type'] == 'audio/mpeg'
+    assert body == b'audio'
+    assert len(api.calls) == 1
+
+
+def test_proxy_opens_a_stream_through_the_fallback_address(
+        tmp_path, caplog):
+    host = 'http://jellyfin.local:8096'
+    fallback = 'https://jellyfin.example.org'
+    token_store = JellyfinTokenStore(tmp_path / 'jellyfin_token.json')
+    token_store.save('user-token', 'user-id', 'user', 'device', host)
+
+    class StreamSession:
+        def __init__(self):
+            self.calls = []
+
+        def get(self, url, headers=None, stream=False, timeout=None):
+            self.calls.append({
+                'url': url,
+                'headers': headers or {},
+                'stream': stream,
+                'timeout': timeout,
+            })
+            if len(self.calls) == 1:
+                raise requests.ConnectionError('primary down')
+            return FakeUpstreamResponse(
+                headers={'Content-Type': 'audio/mpeg', 'Content-Length': '5'},
+                body=b'audio')
+
+        def close(self):
+            pass
+
+    class BufferedSession:
+        def __init__(self):
+            self.headers = {}
+
+        def close(self):
+            pass
+
+    stream_session = StreamSession()
+    api = JellyfinApiClient(
+        host, username='user', password='pw',
+        fallback_host=fallback,
+        session=BufferedSession(),
+        token_store=token_store,
+        device_id='device',
+        stream_session_factory=lambda: stream_session,
+    )
+    port = free_port()
+    proxy = JellyfinStreamProxy(
+        api,
+        bind_address='127.0.0.1',
+        port=port,
+        public_url=f'http://127.0.0.1:{port}',
+        secret_store=SecretStore('jellyfin', tmp_path / 'secrets'),
+    )
+    proxy.start()
+    try:
+        with caplog.at_level(logging.INFO, logger='jb.player.jellyfin'):
+            status, headers, body = http_request(
+                proxy, 'GET', proxy.url_for_item('track-1'),
+                headers={'Range': 'bytes=0-3'})
+    finally:
+        proxy.stop()
+        api.close()
+
+    assert status == 200
+    assert headers['content-type'] == 'audio/mpeg'
+    assert body == b'audio'
+    assert [call['url'] for call in stream_session.calls] == [
+        f'{host}/Audio/track-1/stream?static=true',
+        f'{fallback}/Audio/track-1/stream?static=true',
+    ]
+    assert stream_session.calls[0]['headers']['Range'] == 'bytes=0-3'
+    assert 'user-token' not in caplog.text
+    assert 'user-token' not in proxy.url_for_item('track-1')
 
 
 def test_not_found_response_is_forwarded_without_retry(running_proxy):

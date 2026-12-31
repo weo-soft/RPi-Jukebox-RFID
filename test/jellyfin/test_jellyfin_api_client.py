@@ -1,4 +1,5 @@
 import json
+import logging
 import threading
 import time
 
@@ -16,6 +17,7 @@ from components.jellyfin.jellyfin_token_store import JellyfinTokenStore
 from jukebox.covercache import CoverImage, CoverNotFound
 
 HOST = 'http://jellyfin.local:8096'
+FALLBACK = 'https://jellyfin.example.org'
 USERNAME = 'test-user'
 PASSWORD = 'secret-password'
 USER_TOKEN = 'user-access-token'
@@ -28,6 +30,7 @@ class FakeResponse:
         self.status_code = status
         self.ok = 200 <= status < 300
         self.headers = headers or {}
+        self.closed = False
         if content is None:
             content = b'' if payload is None else json.dumps(payload).encode()
         self.content = content
@@ -39,6 +42,9 @@ class FakeResponse:
     def raise_for_status(self):
         if not self.ok:
             raise requests.HTTPError(f'HTTP {self.status_code}')
+
+    def close(self):
+        self.closed = True
 
 
 class FakeSession:
@@ -92,7 +98,10 @@ class FakeStreamSession:
             'stream': stream,
             'timeout': timeout,
         })
-        return self.responses.pop(0)
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
 
     def close(self):
         self.closed = True
@@ -1063,3 +1072,405 @@ def test_open_download_passes_http_errors_through(token_store):
 
     assert client.open_download('track-1').status_code == 403
     assert client.open_download('track-1').status_code == 404
+
+
+# ----------------------------------------------------------------------
+# Fallback address
+# ----------------------------------------------------------------------
+
+
+class BodyErrorResponse:
+    """A response whose buffered body cannot be read."""
+
+    def __init__(self, status=200, error=None):
+        self.status_code = status
+        self.ok = 200 <= status < 300
+        self.headers = {}
+        self.closed = False
+        self._error = error or requests.ConnectionError('connection reset')
+
+    @property
+    def content(self):
+        raise self._error
+
+    def close(self):
+        self.closed = True
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+def make_fallback_client(session, token_store=None, **kwargs):
+    return JellyfinApiClient(
+        HOST, username=USERNAME, password=PASSWORD,
+        fallback_host=FALLBACK, session=session,
+        token_store=token_store, **kwargs)
+
+
+def test_fallback_host_is_normalized():
+    client = JellyfinApiClient(
+        f'{HOST}/', fallback_host=f' {FALLBACK}/ ',
+        session=FakeSession([]))
+
+    assert client.host == HOST
+    assert client.fallback_host == FALLBACK
+
+
+def test_primary_success_does_not_contact_the_fallback(token_store):
+    session = FakeSession([FakeResponse({'Items': [{'Id': 'album-1'}]})])
+    client = make_fallback_client(session, token_store, timeout=45.0)
+
+    assert client.get_albums() == [{'Id': 'album-1'}]
+
+    assert len(session.calls) == 1
+    assert session.calls[0][1] == f'{HOST}/Items'
+    assert session.calls[0][3] == (3.0, 45.0)
+
+
+def test_duplicate_fallback_keeps_the_single_address_timeout(token_store):
+    session = FakeSession([FakeResponse({'Items': []})])
+    client = JellyfinApiClient(
+        HOST, username=USERNAME, password=PASSWORD,
+        fallback_host=f'{HOST}/', session=session,
+        token_store=token_store, timeout=45.0)
+
+    client.get_albums()
+
+    assert client._resolver.addresses == (HOST,)
+    assert session.calls[0][3] == 45.0
+
+
+def test_connection_error_uses_the_fallback(token_store):
+    session = FakeSession([
+        requests.ConnectionError('primary down'),
+        FakeResponse({'Items': [{'Id': 'album-1'}]}),
+    ])
+    client = make_fallback_client(session, token_store)
+
+    assert client.get_albums() == [{'Id': 'album-1'}]
+
+    assert [call[1] for call in session.calls] == [
+        f'{HOST}/Items', f'{FALLBACK}/Items']
+    assert session.calls[0][3] == (3.0, 30.0)
+    assert session.calls[1][3] == (3.0, 30.0)
+
+
+def test_timeout_before_headers_uses_the_fallback(token_store):
+    session = FakeSession([
+        requests.Timeout('primary timed out'),
+        FakeResponse({'Items': [{'Id': 'album-1'}]}),
+    ])
+    client = make_fallback_client(session, token_store)
+
+    assert client.get_albums() == [{'Id': 'album-1'}]
+    assert session.calls[1][1] == f'{FALLBACK}/Items'
+
+
+@pytest.mark.parametrize('status', [502, 503, 504])
+def test_gateway_status_uses_the_fallback(token_store, status):
+    first = FakeResponse({}, status=status)
+    session = FakeSession([
+        first,
+        FakeResponse({'Items': [{'Id': 'album-1'}]}),
+    ])
+    client = make_fallback_client(session, token_store)
+
+    assert client.get_albums() == [{'Id': 'album-1'}]
+
+    assert [call[1] for call in session.calls] == [
+        f'{HOST}/Items', f'{FALLBACK}/Items']
+    assert first.closed is True
+
+
+@pytest.mark.parametrize('status', [403, 404, 429, 500])
+def test_application_error_does_not_use_the_fallback(token_store, status):
+    session = FakeSession([FakeResponse({}, status=status)])
+    client = make_fallback_client(session, token_store)
+
+    with pytest.raises(requests.HTTPError):
+        client.get_albums()
+
+    assert len(session.calls) == 1
+    assert session.calls[0][1] == f'{HOST}/Items'
+
+
+def test_401_relogs_in_without_switching_the_address(token_store):
+    session = FakeSession([
+        FakeResponse({}, status=401),
+        FakeResponse({'AccessToken': 'renewed-token', 'User': {'Id': USER_ID}}),
+        FakeResponse({'Items': [{'Id': 'album-1'}]}),
+    ])
+    client = make_fallback_client(session, token_store)
+
+    assert client.get_albums() == [{'Id': 'album-1'}]
+
+    assert [call[1] for call in session.calls] == [
+        f'{HOST}/Items',
+        f'{HOST}/Users/AuthenticateByName',
+        f'{HOST}/Items',
+    ]
+
+
+def test_rejected_login_does_not_switch_the_address():
+    session = FakeSession([FakeResponse({}, status=401)])
+    client = JellyfinApiClient(
+        HOST, username=USERNAME, password=PASSWORD,
+        fallback_host=FALLBACK, session=session)
+
+    with pytest.raises(JellyfinAuthError):
+        client.get_albums()
+
+    assert len(session.calls) == 1
+    assert session.calls[0][1] == f'{HOST}/Users/AuthenticateByName'
+
+
+def test_buffered_json_body_error_uses_the_fallback(token_store):
+    first = BodyErrorResponse()
+    session = FakeSession([
+        first,
+        FakeResponse({'Items': [{'Id': 'album-1'}]}),
+    ])
+    client = make_fallback_client(session, token_store)
+
+    assert client.get_albums() == [{'Id': 'album-1'}]
+
+    assert [call[1] for call in session.calls] == [
+        f'{HOST}/Items', f'{FALLBACK}/Items']
+    assert first.closed is True
+
+
+def test_buffered_cover_body_error_uses_the_fallback(token_store):
+    first = BodyErrorResponse()
+    session = FakeSession([
+        first,
+        FakeResponse(content=b'image-bytes',
+                     headers={'Content-Type': 'image/jpeg'}),
+    ])
+    client = make_fallback_client(session, token_store)
+
+    assert client.get_coverart_bytes('track-1') == b'image-bytes'
+
+    assert [call[1] for call in session.calls] == [
+        f'{HOST}/Items/track-1/Images/Primary?maxHeight=300&maxWidth=300',
+        f'{FALLBACK}/Items/track-1/Images/Primary?maxHeight=300&maxWidth=300',
+    ]
+    assert first.closed is True
+
+
+def test_primary_returns_after_the_retry_interval(token_store):
+    clock = FakeClock()
+    session = FakeSession([
+        requests.ConnectionError('primary down'),
+        FakeResponse({'Items': []}),
+        FakeResponse({'Items': []}),
+        FakeResponse({'Items': [{'Id': 'album-1'}]}),
+    ])
+    client = make_fallback_client(session, token_store)
+    client._resolver._clock = clock
+
+    client.get_albums()
+    client.get_albums()
+    clock.advance(60.0)
+    assert client.get_albums() == [{'Id': 'album-1'}]
+
+    assert [call[1] for call in session.calls] == [
+        f'{HOST}/Items',
+        f'{FALLBACK}/Items',
+        f'{FALLBACK}/Items',
+        f'{HOST}/Items',
+    ]
+
+
+def test_successful_primary_clears_the_block(token_store):
+    clock = FakeClock()
+    session = FakeSession([
+        requests.ConnectionError('primary down'),
+        FakeResponse({'Items': []}),
+        FakeResponse({'Items': []}),
+        FakeResponse({'Items': []}),
+    ])
+    client = make_fallback_client(session, token_store)
+    client._resolver._clock = clock
+
+    client.get_albums()
+    clock.advance(60.0)
+    client.get_albums()
+    client.get_albums()
+
+    assert [call[1] for call in session.calls] == [
+        f'{HOST}/Items',
+        f'{FALLBACK}/Items',
+        f'{HOST}/Items',
+        f'{HOST}/Items',
+    ]
+
+
+def test_both_addresses_unreachable_raise_the_last_error(token_store):
+    session = FakeSession([
+        requests.ConnectionError('primary down'),
+        requests.ConnectionError('fallback down'),
+    ])
+    client = make_fallback_client(session, token_store)
+
+    with pytest.raises(requests.ConnectionError) as error:
+        client.get_albums()
+
+    assert 'fallback down' in str(error.value)
+    assert len(session.calls) == 2
+
+
+def test_gateway_errors_on_both_addresses_raise_for_status(token_store):
+    first = FakeResponse({}, status=502)
+    second = FakeResponse({}, status=503)
+    session = FakeSession([first, second])
+    client = make_fallback_client(session, token_store)
+
+    with pytest.raises(requests.HTTPError):
+        client.get_albums()
+
+    assert first.closed is True
+    assert [call[1] for call in session.calls] == [
+        f'{HOST}/Items', f'{FALLBACK}/Items']
+
+
+def test_login_uses_the_fallback_and_binds_the_token_to_primary(tmp_path):
+    store = JellyfinTokenStore(tmp_path / 'jellyfin_token.json')
+    session = FakeSession([
+        requests.ConnectionError('primary down'),
+        FakeResponse({'AccessToken': USER_TOKEN, 'User': {'Id': USER_ID}}),
+        FakeResponse({'Items': [{'Id': 'album-1'}]}),
+    ])
+    client = make_fallback_client(session, store)
+
+    assert client.get_albums() == [{'Id': 'album-1'}]
+
+    assert [call[1] for call in session.calls] == [
+        f'{HOST}/Users/AuthenticateByName',
+        f'{FALLBACK}/Users/AuthenticateByName',
+        f'{FALLBACK}/Items',
+    ]
+    assert store.load(USERNAME, DEFAULT_DEVICE_ID, HOST) == (
+        USER_TOKEN, USER_ID)
+    payload = json.loads(store.path.read_text(encoding='utf-8'))
+    assert payload['token_host'] == HOST
+
+
+def test_fallback_log_masks_userinfo_and_credentials(
+        token_store, caplog):
+    fallback = 'http://user:secret@fallback.local:8096'
+    session = FakeSession([
+        requests.ConnectionError('primary down'),
+        FakeResponse({'Items': []}),
+    ])
+    client = JellyfinApiClient(
+        HOST, username=USERNAME, password=PASSWORD,
+        fallback_host=fallback, session=session,
+        token_store=token_store)
+
+    with caplog.at_level(logging.INFO, logger='jb.player.jellyfin'):
+        client.get_albums()
+
+    assert 'http://fallback.local:8096' in caplog.text
+    assert 'secret' not in caplog.text
+    assert 'user:secret@' not in caplog.text
+    assert USER_TOKEN not in caplog.text
+    assert PASSWORD not in caplog.text
+
+
+def test_open_stream_uses_the_fallback_before_the_headers(token_store):
+    stream_session = FakeStreamSession([
+        requests.ConnectionError('primary down'),
+        FakeStreamResponse(
+            headers={'Content-Type': 'audio/mpeg'}, chunks=[b'audio']),
+        FakeStreamResponse(
+            headers={'Content-Type': 'audio/mpeg'}, chunks=[b'audio']),
+    ])
+    client = JellyfinApiClient(
+        HOST, username=USERNAME, password=PASSWORD,
+        fallback_host=FALLBACK, session=FakeSession([]),
+        token_store=token_store,
+        stream_session_factory=lambda: stream_session,
+    )
+
+    response = client.open_stream('track-1', range_header='bytes=0-3')
+    assert response.status_code == 200
+    assert client.open_stream('track-1').status_code == 200
+
+    assert [call['url'] for call in stream_session.calls] == [
+        f'{HOST}/Audio/track-1/stream?static=true',
+        f'{FALLBACK}/Audio/track-1/stream?static=true',
+        f'{FALLBACK}/Audio/track-1/stream?static=true',
+    ]
+    assert stream_session.calls[0]['headers']['Range'] == 'bytes=0-3'
+    assert stream_session.calls[1]['headers']['Range'] == 'bytes=0-3'
+    assert all(call['stream'] is True for call in stream_session.calls)
+    assert stream_session.calls[0]['timeout'] == (3.0, 30.0)
+
+
+def test_started_stream_body_failure_does_not_retry(token_store):
+    class BreakingStreamResponse(FakeStreamResponse):
+        def iter_content(self, chunk_size=1):
+            yield b'first'
+            raise requests.ConnectionError('connection lost')
+
+    stream_session = FakeStreamSession([BreakingStreamResponse()])
+    client = JellyfinApiClient(
+        HOST, username=USERNAME, password=PASSWORD,
+        fallback_host=FALLBACK, session=FakeSession([]),
+        token_store=token_store,
+        stream_session_factory=lambda: stream_session,
+    )
+
+    response = client.open_stream('track-1')
+    chunks = response.iter_content(chunk_size=1)
+    assert next(chunks) == b'first'
+    with pytest.raises(requests.ConnectionError):
+        next(chunks)
+
+    assert len(stream_session.calls) == 1
+    assert stream_session.calls[0]['url'] == (
+        f'{HOST}/Audio/track-1/stream?static=true')
+
+
+def test_open_download_uses_the_fallback(token_store):
+    stream_session = FakeStreamSession([
+        requests.ConnectionError('primary down'),
+        FakeStreamResponse(
+            status=206,
+            headers={'Content-Range': 'bytes 10-19/100'},
+            chunks=[b'0123456789']),
+    ])
+    client = JellyfinApiClient(
+        HOST, username=USERNAME, password=PASSWORD,
+        fallback_host=FALLBACK, session=FakeSession([]),
+        token_store=token_store,
+        stream_session_factory=lambda: stream_session,
+    )
+
+    response = client.open_download(
+        'track-1', range_start=10, etag='source-etag')
+
+    assert response.status_code == 206
+    assert [call['url'] for call in stream_session.calls] == [
+        f'{HOST}/Items/track-1/Download',
+        f'{FALLBACK}/Items/track-1/Download',
+    ]
+    assert stream_session.calls[1]['headers']['Range'] == 'bytes=10-'
+    assert stream_session.calls[1]['headers']['If-Range'] == 'source-etag'
+
+
+def test_short_connect_timeout_is_bounded_by_the_configured_timeout(token_store):
+    session = FakeSession([FakeResponse({'Items': []})])
+    client = make_fallback_client(session, token_store, timeout=2.0)
+
+    client.get_albums()
+
+    assert session.calls[0][3] == (2.0, 2.0)
