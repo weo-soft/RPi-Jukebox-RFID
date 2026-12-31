@@ -353,6 +353,9 @@ class JellyfinOffline:
         self._album_fields_cache = None
         self._album_fields_cache_key = None
         self._album_fields_store = None
+        self._album_metadata_cache = None
+        self._album_metadata_revision = None
+        self._album_metadata_store = None
         self._cards_deadline = None
         self._preparing_requests = set()
         self._special_requests = set()
@@ -780,7 +783,22 @@ class JellyfinOffline:
 
     def offline_album_metadata(self):
         """Return the metadata of all offline albums."""
-        return [album['metadata'] for album in self.list_albums()]
+        with self._lock:
+            store = self._store
+            if store is None:
+                return []
+            revision = store.album_fields_revision()
+            if (self._album_metadata_store is store
+                    and self._album_metadata_revision == revision):
+                metadata = self._album_metadata_cache
+            else:
+                metadata = [
+                    album['metadata'] for album in store.list_albums()
+                ]
+                self._album_metadata_cache = metadata
+                self._album_metadata_revision = revision
+                self._album_metadata_store = store
+        return list(metadata)
 
     def offline_track_metadata(self, album_id):
         """Return playable track metadata of an offline album."""

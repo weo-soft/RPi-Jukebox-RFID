@@ -854,6 +854,33 @@ def test_album_offline_field_map_is_cached_until_store_changes(
     assert len(calls) == 2
 
 
+def test_offline_album_metadata_is_cached_until_the_store_changes(
+        make_manager, monkeypatch):
+    manager, _api = make_manager()
+    store = manager._store
+    store.upsert_album('album-1', _album())
+
+    calls = []
+    original = store.list_albums
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store, 'list_albums', counting)
+
+    first = manager.offline_album_metadata()
+    second = manager.offline_album_metadata()
+    assert first == second
+    assert first[0]['Name'] == 'Album'
+    assert len(calls) == 1
+
+    store.upsert_album('album-2', _album('album-2'))
+    third = manager.offline_album_metadata()
+    assert len(third) == 2
+    assert len(calls) == 2
+
+
 def test_invalid_content_uri_is_rejected(make_manager):
     manager, _api = make_manager()
     result = manager.download_items(['service:jellyfin:track:../etc'])
