@@ -162,6 +162,8 @@ class OfflineStore:
         self.partial_dir = self.root / 'partial'
         self.index_path = self.root / 'index.sqlite'
         self._lock = threading.RLock()
+        self._files_lock = threading.Lock()
+        self._files_index = None
         self._identity = {
             'host': str(host or ''),
             'user_id': str(user_id or ''),
@@ -422,16 +424,53 @@ class OfflineStore:
         path = self.files_dir / Path(str(file_name)).name
         return path
 
+    @staticmethod
+    def _track_hash(track_id):
+        return hashlib.sha256(str(track_id).encode('utf-8')).hexdigest()
+
+    def _scan_final_files(self):
+        index = {}
+        try:
+            with os.scandir(self.files_dir) as entries:
+                for entry in entries:
+                    try:
+                        if not entry.is_file():
+                            continue
+                    except OSError:
+                        continue
+                    index.setdefault(
+                        entry.name.split('.', 1)[0], Path(entry.path))
+        except OSError:
+            pass
+        return index
+
+    def _cached_final_file(self, track_id):
+        key = self._track_hash(track_id)
+        with self._files_lock:
+            if self._files_index is None:
+                self._files_index = self._scan_final_files()
+            return self._files_index.get(key)
+
+    def _remember_final_file(self, track_id, path):
+        with self._files_lock:
+            if self._files_index is not None:
+                self._files_index[self._track_hash(track_id)] = Path(path)
+
+    def _forget_final_file(self, track_id):
+        with self._files_lock:
+            if self._files_index is not None:
+                self._files_index.pop(self._track_hash(track_id), None)
+
     def _find_final_file(self, track_id, file_name=None):
         if file_name:
             candidate = self.files_dir / Path(str(file_name)).name
             if candidate.is_file():
                 return candidate
-        prefix = hashlib.sha256(
-            str(track_id).encode('utf-8')).hexdigest() + '.'
-        for path in self.files_dir.iterdir():
-            if path.is_file() and path.name.startswith(prefix):
-                return path
+        path = self._cached_final_file(track_id)
+        if path is not None and path.is_file():
+            return path
+        if path is not None:
+            self._forget_final_file(track_id)
         return None
 
     def final_file(self, track_id):
@@ -644,6 +683,7 @@ class OfflineStore:
                     'WHERE track_id = ?',
                     ('complete', file_name, content_type, size_bytes,
                      str(fingerprint), now, now, str(track_id)))
+        self._remember_final_file(track_id, self.files_dir / file_name)
 
     def remove_track(self, track_id):
         """Delete a track row and its files; return whether it existed."""
@@ -670,6 +710,7 @@ class OfflineStore:
                 except OSError as error:
                     logger.warning(
                         "Could not remove offline file %s: %s", final, error)
+            self._forget_final_file(track_id)
             with self._db() as connection:
                 connection.execute(
                     'DELETE FROM tracks WHERE track_id = ?', (str(track_id),))
@@ -702,6 +743,8 @@ class OfflineStore:
                             logger.warning(
                                 "Could not remove offline file %s: %s",
                                 path, error)
+            with self._files_lock:
+                self._files_index = None
             with self._db() as connection:
                 for table in ('request_items', 'requests', 'tracks',
                               'albums'):

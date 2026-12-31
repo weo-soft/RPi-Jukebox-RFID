@@ -192,6 +192,60 @@ def test_reconciliation_requires_matching_size_and_fingerprint(tmp_path):
     assert reopened.get_track('track-1')['state'] == 'error'
 
 
+def test_reconciliation_lists_the_files_directory_once(
+        tmp_path, monkeypatch):
+    root = tmp_path / 'offline'
+    store = OfflineStore(root, host=HOST, user_id=USER_ID)
+    for index in range(20):
+        track_id = f'track-{index}'
+        store.upsert_track(track_id, 'album-1', _track(track_id))
+    _create_final_file(store, 'track-0', b'x' * 100)
+
+    import components.jellyfin.offline_store as store_module
+    calls = []
+    original_scandir = os.scandir
+
+    def counting_scandir(path):
+        calls.append(str(path))
+        return original_scandir(path)
+
+    monkeypatch.setattr(store_module.os, 'scandir', counting_scandir)
+
+    reopened = OfflineStore(root, host=HOST, user_id=USER_ID)
+
+    assert reopened.get_track('track-0')['state'] == 'complete'
+    assert len(calls) == 1
+
+
+def test_final_file_index_is_updated_on_completion_and_removal(
+        tmp_path, monkeypatch):
+    store = OfflineStore(tmp_path / 'offline', host=HOST, user_id=USER_ID)
+    store.upsert_track('track-1', 'album-1', _track('track-1'))
+    store.upsert_track('track-2', 'album-1', _track('track-2'))
+    name, path = _create_final_file(store, 'track-1', b'x' * 100)
+    store.mark_track_complete('track-1', name, 'audio/mpeg', 100)
+    assert store._find_final_file('track-1') == path
+
+    import components.jellyfin.offline_store as store_module
+    calls = []
+    original_scandir = os.scandir
+
+    def counting_scandir(directory):
+        calls.append(str(directory))
+        return original_scandir(directory)
+
+    monkeypatch.setattr(store_module.os, 'scandir', counting_scandir)
+
+    name, path = _create_final_file(store, 'track-2', b'y' * 100)
+    store.mark_track_complete('track-2', name, 'audio/mpeg', 100)
+    assert store._find_final_file('track-2') == path
+    assert calls == []
+
+    store.remove_track('track-1')
+    assert store._find_final_file('track-1') is None
+    assert calls == []
+
+
 def test_complete_track_without_file_becomes_error_and_local_file(tmp_path):
     root = tmp_path / 'offline'
     store = OfflineStore(root, host=HOST, user_id=USER_ID)
