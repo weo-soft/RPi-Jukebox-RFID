@@ -1,4 +1,11 @@
-import { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import {
   useLocation,
   useNavigate,
@@ -41,20 +48,18 @@ const SPOTIFY_VIEWS = {
   track: 'tracks',
 };
 
-const Albums = ({
+const AlbumsView = memo(function AlbumsView({
   contentTypes,
   isSelecting = false,
   musicFilter,
+  offlineVersion,
   provider,
   view,
-}) => {
+}) {
   const { t } = useTranslation();
   const { search: urlSearch } = useLocation();
   const navigate = useNavigate();
   const { settings } = useContext(AppSettingsContext);
-  const { state: published } = useContext(PubSubContext);
-  const offlineStatus = published?.['jellyfin.offline'];
-  const offlineVersion = useOfflineStatusVersion(offlineStatus);
 
   const [albums, setAlbums] = useState([]);
   const [actionError, setActionError] = useState(null);
@@ -315,6 +320,13 @@ const Albums = ({
       />
     </Box>
   );
+});
+
+const Albums = (props) => {
+  const { state: published } = useContext(PubSubContext);
+  const offlineVersion = useOfflineStatusVersion(
+    published?.['jellyfin.offline']);
+  return <AlbumsView {...props} offlineVersion={offlineVersion} />;
 };
 
 export default Albums;

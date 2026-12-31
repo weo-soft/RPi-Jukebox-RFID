@@ -21,21 +21,19 @@ import SongListItem from './song-list-item';
 import { LIBRARY_LIST_SX } from '../../list-layout';
 import useOfflineStatusVersion from '../../../../../hooks/useOfflineStatusVersion';
 
-const SongList = ({
+const SongListView = memo(function SongListView({
   isSelecting,
+  offlineVersion,
   provider: providerProperty,
   registerMusicToCard,
   view: viewProperty,
-}) => {
+}) {
   const { t } = useTranslation();
   const { artist, album, provider: routeProvider, view: routeView } = useParams();
   const [searchParams] = useSearchParams();
   const provider = providerProperty || routeProvider || 'mpd';
   const view = viewProperty || routeView || 'albums';
   const contentUri = searchParams.get('content_uri') || undefined;
-  const { state: published } = useContext(PubSubContext);
-  const offlineStatus = published?.['jellyfin.offline'];
-  const offlineVersion = useOfflineStatusVersion(offlineStatus);
   const [songs, setSongs] = useState([]);
   const [error, setError] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -108,6 +106,13 @@ const SongList = ({
       </Grid>
     </Grid>
   );
-}
+});
 
-export default memo(SongList);
+const SongList = (props) => {
+  const { state: published } = useContext(PubSubContext);
+  const offlineVersion = useOfflineStatusVersion(
+    published?.['jellyfin.offline']);
+  return <SongListView {...props} offlineVersion={offlineVersion} />;
+};
+
+export default SongList;
