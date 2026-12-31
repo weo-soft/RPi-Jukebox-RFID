@@ -623,8 +623,12 @@ class JellyfinOffline:
     def album_state(self, album_id):
         """Return the aggregated offline state of an album."""
         tracks = self.list_tracks(album_id=album_id)
-        state = _album_state(tracks)
         album = self.get_album(album_id)
+        return self._album_offline_state(tracks, album)
+
+    def _album_offline_state(self, tracks, album):
+        """Return the offline state from already loaded tracks and album."""
+        state = _album_state(tracks)
         expected_ids = _album_metadata_track_ids(album)
         if album is not None and expected_ids is None and state == 'complete':
             return 'partial'
@@ -648,8 +652,9 @@ class JellyfinOffline:
                     used += path.stat().st_size
                 except OSError:
                     continue
+        album = self.get_album(album_id)
         return {
-            'offline_state': self.album_state(album_id),
+            'offline_state': self._album_offline_state(tracks, album),
             'offline_bytes': used,
             'can_download': (
                 self._can_download if can_download is None

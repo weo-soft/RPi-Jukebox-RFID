@@ -71,6 +71,15 @@ def test_store_creates_layout_and_permissions(tmp_path):
     assert version == str(SCHEMA_VERSION)
 
 
+def test_store_indexes_tracks_by_album(tmp_path):
+    store = OfflineStore(tmp_path / 'offline')
+    with sqlite3.connect(store.index_path) as connection:
+        indexes = [
+            row[1] for row in connection.execute(
+                "PRAGMA index_list('tracks')")]
+    assert 'tracks_album_id' in indexes
+
+
 def test_fingerprints_change_with_relevant_metadata():
     item = _track()
     original = track_fingerprint(item)

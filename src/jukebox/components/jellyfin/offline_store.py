@@ -237,6 +237,8 @@ class OfflineStore:
             'state TEXT NOT NULL, '
             'error TEXT, '
             'PRIMARY KEY (request_id, track_id))')
+        connection.execute(
+            'CREATE INDEX IF NOT EXISTS tracks_album_id ON tracks(album_id)')
 
     @staticmethod
     def _secure_directory(path):
