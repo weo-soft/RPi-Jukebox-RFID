@@ -279,6 +279,37 @@ class CoverCache:
             return CoverResult('missing')
         return self._result_from_row(row)
 
+    def peek_many(self, provider, versions):
+        """Return several stored results using one index connection."""
+        if not isinstance(provider, str) or not provider:
+            raise ValueError('Cover provider must be a non-empty string')
+        if not versions:
+            return {}
+        keys = list(versions)
+        for source_key in keys:
+            self._validate_key(provider, source_key)
+        rows = []
+        with self._lock:
+            with self._db() as connection:
+                for start in range(0, len(keys), 500):
+                    chunk = keys[start:start + 500]
+                    placeholders = ', '.join('?' for _ in chunk)
+                    rows.extend(connection.execute(
+                        'SELECT * FROM covers WHERE provider = ? '
+                        f'AND source_key IN ({placeholders})',
+                        [provider, *chunk]).fetchall())
+        by_key = {row['source_key']: row for row in rows}
+        results = {}
+        for source_key in keys:
+            row = by_key.get(source_key)
+            version = versions[source_key]
+            version = '' if version is None else str(version)
+            if row is None or (version and row['version'] != version):
+                results[source_key] = CoverResult('missing')
+            else:
+                results[source_key] = self._result_from_row(row)
+        return results
+
     def pin(self, provider, source_key, version, fetcher, *, priority=0):
         """Resolve a cover and protect it from eviction and pruning.
 

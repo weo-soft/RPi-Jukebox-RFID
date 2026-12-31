@@ -271,13 +271,13 @@ class JellyfinBackend:
         if self._offline is not None:
             offline_fields = self._offline.album_offline_field_map(
                 [album.get('Id') for album in albums if album.get('Id')])
+        cover_results = self._album_cover_peek_map(albums)
         items = []
         for album in albums:
             album_id = album.get('Id')
             if not album_id:
                 continue
-            cover = self._peek_album_cover(
-                album_id, self._primary_image_tag(album))
+            cover = cover_results.get(str(album_id), CoverResult('missing'))
             item = {
                 'provider': 'jellyfin',
                 'content_type': 'album',
@@ -987,6 +987,32 @@ class JellyfinBackend:
         return self._cover_cache.peek(
             'jellyfin', f'jellyfin:album:{album_id}',
             str(image_tag or ''))
+
+    def _album_cover_peek_map(self, albums):
+        if self._cover_cache is None:
+            return {}
+        keys = {}
+        versions = {}
+        for album in albums:
+            album_id = album.get('Id')
+            if not album_id:
+                continue
+            source_key = f'jellyfin:album:{album_id}'
+            keys[str(album_id)] = source_key
+            versions[source_key] = str(self._primary_image_tag(album) or '')
+        peek_many = getattr(self._cover_cache, 'peek_many', None)
+        if callable(peek_many):
+            results = peek_many('jellyfin', versions)
+        else:
+            results = {
+                source_key: self._cover_cache.peek(
+                    'jellyfin', source_key, version)
+                for source_key, version in versions.items()
+            }
+        return {
+            album_id: results.get(source_key, CoverResult('missing'))
+            for album_id, source_key in keys.items()
+        }
 
     def _peek_track_cover(self, track_id, image_tag=''):
         if not track_id or self._cover_cache is None:

@@ -359,6 +359,29 @@ def test_list_library_items_does_not_enqueue_missing_covers(cover_cache):
     assert cover_cache.stats()['entries'] == 0
 
 
+def test_list_library_items_reads_album_covers_in_one_pass(
+        cover_cache, monkeypatch):
+    api = make_api()
+    api.get_albums.return_value = [
+        album_item(ImageTags={'Primary': 'tag-1'}),
+        album_item(Id='album-2', Name='Album Two', AlbumArtist='Artist Two',
+                   ImageTags={'Primary': 'tag-2'}),
+    ]
+    backend = make_backend(api, cover_cache=cover_cache)
+    prime_catalog(backend, api.get_albums.return_value)
+    seed_album_cover(cover_cache, 'album-1', image_tag='tag-1')
+
+    def fail_single(*_args, **_kwargs):
+        raise AssertionError('album covers must be queried in one pass')
+
+    monkeypatch.setattr(cover_cache, 'peek', fail_single)
+    items = backend.list_library_items(['album'])
+
+    assert items[0]['cover_url'] == cached_cover_url()
+    assert items[1]['cover_url'] is None
+    api.get_coverart.assert_not_called()
+
+
 def test_list_library_items_honors_content_types_filter():
     api = make_api()
     api.get_albums.return_value = [album_item()]

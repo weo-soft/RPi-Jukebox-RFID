@@ -108,6 +108,44 @@ def test_peek_does_not_start_a_fetch(make_cache):
     assert cache.peek('mpd', 'track-a', 'other-version').state == 'missing'
 
 
+def test_peek_many_matches_individual_peeks(make_cache):
+    cache = make_cache()
+    cache.resolve('jellyfin', 'album-a', 'v1', image_fetcher(JPEG))
+    cache.resolve('jellyfin', 'album-b', 'v2', image_fetcher(PNG))
+    cache.resolve('mpd', 'track-a', 'v1', image_fetcher(GIF))
+    wait_for_state(cache, 'jellyfin', 'album-a', 'v1', 'ready')
+    wait_for_state(cache, 'jellyfin', 'album-b', 'v2', 'ready')
+
+    versions = {
+        'album-a': 'v1',
+        'album-b': 'v2',
+        'album-c': 'v1',
+    }
+    results = cache.peek_many('jellyfin', versions)
+
+    for source_key, version in versions.items():
+        assert results[source_key] == cache.peek(
+            'jellyfin', source_key, version)
+    assert 'track-a' not in results
+    assert cache.peek_many('jellyfin', {
+        'album-b': 'v1',
+    })['album-b'] == CoverResult('missing')
+    assert cache.peek_many('jellyfin', {
+        'album-b': '',
+    })['album-b'].state == 'ready'
+    assert cache.peek_many('jellyfin', {}) == {}
+
+
+def test_peek_many_handles_more_keys_than_one_chunk(make_cache):
+    cache = make_cache()
+    versions = {f'album-{index}': 'v1' for index in range(1100)}
+
+    results = cache.peek_many('jellyfin', versions)
+
+    assert len(results) == len(versions)
+    assert {result.state for result in results.values()} == {'missing'}
+
+
 def test_pending_does_not_duplicate_the_fetch(make_cache):
     cache = make_cache()
     started = threading.Event()
