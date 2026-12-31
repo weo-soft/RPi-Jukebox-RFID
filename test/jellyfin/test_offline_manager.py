@@ -811,10 +811,47 @@ def test_status_event_is_throttled(make_manager):
     manager._publish_status()
     assert len(manager._publisher.messages) == 1
 
+    manager._store.upsert_track('track-1', 'album-1', _track('track-1'))
     clock.advance(1.0)
     manager._publish_status()
     assert len(manager._publisher.messages) == 2
     assert manager._publisher.messages[-1][0] == OFFLINE_TOPIC
+
+    clock.advance(1.0)
+    manager._publish_status()
+    assert len(manager._publisher.messages) == 2
+
+
+def test_album_offline_field_map_is_cached_until_store_changes(
+        make_manager, monkeypatch):
+    manager, _api = make_manager()
+    store = manager._store
+    album = _album()
+    album['OfflineTrackIds'] = ['track-1']
+    store.upsert_album('album-1', album)
+    store.upsert_track('track-1', 'album-1', _track('track-1'))
+    store.mark_track_complete('track-1', 'track-1.mp3', 'audio/mpeg', 10)
+
+    calls = []
+    original = store.list_track_state_rows
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store, 'list_track_state_rows', counting)
+
+    first = manager.album_offline_field_map(['album-1'])
+    second = manager.album_offline_field_map(['album-1'])
+    assert first == second
+    assert first['album-1']['offline_state'] == 'complete'
+    assert first['album-1']['offline_bytes'] == 10
+    assert len(calls) == 1
+
+    store.set_track_state('track-1', 'stale')
+    third = manager.album_offline_field_map(['album-1'])
+    assert third['album-1']['offline_state'] == 'stale'
+    assert len(calls) == 2
 
 
 def test_invalid_content_uri_is_rejected(make_manager):

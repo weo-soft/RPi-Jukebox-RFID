@@ -239,6 +239,26 @@ class OfflineStore:
             'PRIMARY KEY (request_id, track_id))')
         connection.execute(
             'CREATE INDEX IF NOT EXISTS tracks_album_id ON tracks(album_id)')
+        # The status and byte totals are read every second. This covering
+        # index answers both aggregates without scanning the track metadata.
+        connection.execute(
+            'CREATE INDEX IF NOT EXISTS tracks_state_size '
+            'ON tracks(state, size_bytes)')
+        connection.execute(
+            'CREATE TABLE IF NOT EXISTS revision ('
+            'name TEXT PRIMARY KEY, value INTEGER NOT NULL)')
+        connection.execute(
+            "INSERT OR IGNORE INTO revision (name, value) "
+            "VALUES ('album_fields', 0)")
+        for table in ('tracks', 'albums'):
+            for operation in ('INSERT', 'UPDATE', 'DELETE'):
+                connection.execute(
+                    f'CREATE TRIGGER IF NOT EXISTS {table}_revision_'
+                    f'{operation.lower()} AFTER {operation} ON {table} '
+                    'BEGIN '
+                    "UPDATE revision SET value = value + 1 "
+                    "WHERE name = 'album_fields'; "
+                    'END')
 
     @staticmethod
     def _secure_directory(path):
@@ -801,6 +821,15 @@ class OfflineStore:
             if row['state'] in counts:
                 counts[row['state']] = row['count']
         return counts
+
+    def album_fields_revision(self):
+        """Return a counter that changes when albums or tracks change."""
+        with self._lock:
+            with self._db() as connection:
+                row = connection.execute(
+                    "SELECT value FROM revision "
+                    "WHERE name = 'album_fields'").fetchone()
+        return int(row['value']) if row is not None else 0
 
     def used_bytes(self):
         """Return the bytes of all playable final files."""

@@ -349,6 +349,10 @@ class JellyfinOffline:
         self._storage_error = None
         self._can_download = None
         self._last_publish = 0.0
+        self._last_published_payload = None
+        self._album_fields_cache = None
+        self._album_fields_cache_key = None
+        self._album_fields_store = None
         self._cards_deadline = None
         self._preparing_requests = set()
         self._special_requests = set()
@@ -478,6 +482,8 @@ class JellyfinOffline:
     # ------------------------------------------------------------------
 
     def _publish(self, payload):
+        if payload == self._last_published_payload:
+            return
         publisher = self._publisher or _default_publisher()
         if publisher is None:
             return
@@ -485,6 +491,8 @@ class JellyfinOffline:
             publisher.send(OFFLINE_TOPIC, payload)
         except Exception:
             logger.debug("Could not publish the offline status", exc_info=True)
+            return
+        self._last_published_payload = payload
 
     def _publish_status(self, force=False):
         now = self._clock()
@@ -683,26 +691,47 @@ class JellyfinOffline:
                 return result
             if not store.identity_ok:
                 return result
-            tracks = store.list_track_state_rows()
-            albums = {
-                str(album['album_id']): album
-                for album in store.list_albums()
+            revision = store.album_fields_revision()
+            key = (revision, value)
+            if (self._album_fields_store is store
+                    and self._album_fields_cache_key == key):
+                fields = self._album_fields_cache
+            else:
+                fields = self._build_album_offline_fields(store, value)
+                self._album_fields_cache = fields
+                self._album_fields_cache_key = key
+                self._album_fields_store = store
+        if requested is None:
+            return {
+                album_id: dict(item) for album_id, item in fields.items()
             }
+        for album_id in requested:
+            item = fields.get(album_id)
+            if item is not None:
+                result[album_id] = dict(item)
+        return result
+
+    def _build_album_offline_fields(self, store, value):
+        """Build the offline fields of every offline album once."""
+        tracks = store.list_track_state_rows()
+        albums = {
+            str(album['album_id']): album
+            for album in store.list_albums()
+        }
         tracks_by_album = {}
         for track in tracks:
             album_id = str(track.get('album_id') or '')
-            if requested is not None and album_id not in requested:
-                continue
             tracks_by_album.setdefault(album_id, []).append(track)
+        fields = {}
         for album_id, album_tracks in tracks_by_album.items():
-            result[album_id] = {
+            fields[album_id] = {
                 'offline_state': self._album_offline_state(
                     album_tracks, albums.get(album_id)),
                 'offline_bytes': self._album_track_bytes(
                     album_tracks, store),
                 'can_download': value,
             }
-        return result
+        return fields
 
     def _album_track_bytes(self, tracks, store=None):
         """Sum the stored final file sizes, with a filesystem fallback."""

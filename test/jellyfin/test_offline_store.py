@@ -452,3 +452,40 @@ def test_used_bytes_uses_the_index_without_file_lookup(tmp_path, monkeypatch):
 
     monkeypatch.setattr(store, '_find_final_file', fail_lookup)
     assert store.used_bytes() == 123
+
+
+def test_status_aggregates_use_the_state_size_index(tmp_path):
+    store = OfflineStore(tmp_path / 'offline', host=HOST, user_id=USER_ID)
+    store.upsert_track('track-1', 'album-1', _track('track-1'))
+    store.mark_track_complete(
+        'track-1', 'track-1.mp3', 'audio/mpeg', 123)
+
+    with sqlite3.connect(store.index_path) as connection:
+        count_plan = connection.execute(
+            'EXPLAIN QUERY PLAN SELECT state, COUNT(*) FROM tracks '
+            'GROUP BY state').fetchall()
+        bytes_plan = connection.execute(
+            'EXPLAIN QUERY PLAN '
+            'SELECT COALESCE(SUM(size_bytes), 0) FROM tracks '
+            "WHERE state IN ('complete', 'stale')").fetchall()
+
+    assert any('tracks_state_size' in ' '.join(map(str, row))
+               for row in count_plan)
+    assert any('tracks_state_size' in ' '.join(map(str, row))
+               for row in bytes_plan)
+
+
+def test_album_fields_revision_changes_with_albums_and_tracks(tmp_path):
+    store = OfflineStore(tmp_path / 'offline', host=HOST, user_id=USER_ID)
+    start = store.album_fields_revision()
+
+    store.upsert_album('album-1', _album())
+    assert store.album_fields_revision() > start
+
+    after_album = store.album_fields_revision()
+    store.upsert_track('track-1', 'album-1', _track('track-1'))
+    assert store.album_fields_revision() > after_album
+
+    after_track = store.album_fields_revision()
+    store.set_track_state('track-1', 'stale')
+    assert store.album_fields_revision() > after_track
