@@ -292,6 +292,31 @@ def test_candidate_reason_accepts_usb_filesystem(tmp_path):
         device_info(transport='', removable='1'), set(), [], config) is None
 
 
+def test_udev_info_uses_id_bus_when_transport_is_missing(tmp_path):
+    disk = FakeDevice(
+        sys_name='sda',
+        props={'DEVTYPE': 'disk', 'ID_BUS': 'usb'})
+    partition = FakeDevice(
+        device_node='/dev/sda1',
+        sys_name='sda1',
+        props={
+            'DEVTYPE': 'partition',
+            'ID_BUS': 'usb',
+            'ID_FS_USAGE': 'filesystem',
+            'ID_FS_TYPE': 'ext4',
+            'ID_FS_UUID': '35333968-3a44-474b-af39-4e0cabf3bcd4',
+        },
+        parent=disk,
+    )
+
+    info = MODULE.udev_block_device_info(partition)
+
+    assert info.disk_transport == 'usb'
+    assert info.disk_removable is False
+    assert MODULE.candidate_reason(
+        info, set(), [], make_config(tmp_path)) is None
+
+
 def test_candidate_reason_excludes_foreign_and_allows_own_mounts(tmp_path):
     config = make_config(tmp_path)
     info = device_info(major_minor='8:1')

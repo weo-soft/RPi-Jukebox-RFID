@@ -255,6 +255,12 @@ def udev_block_device_info(device) -> BlockDeviceInfo:
     disk = _parent_disk(device)
     device_node = getattr(device, 'device_node', None) or ''
     major_minor = _stat_major_minor(device_node) if device_node else None
+    # Block devices normally expose the bus through ID_BUS; TRAN is not
+    # present on every kernel's block-device record.
+    transport = (
+        _device_property(disk, 'TRAN')
+        or _device_property(disk, 'ID_BUS')
+        or _device_property(device, 'ID_BUS'))
     return BlockDeviceInfo(
         sys_name=str(getattr(device, 'sys_name', '') or ''),
         device_node=str(device_node),
@@ -263,7 +269,7 @@ def udev_block_device_info(device) -> BlockDeviceInfo:
         fs_type=_device_property(device, 'ID_FS_TYPE'),
         fs_usage=_device_property(device, 'ID_FS_USAGE'),
         disk_sys_name=str(getattr(disk, 'sys_name', '') or ''),
-        disk_transport=_device_property(disk, 'TRAN'),
+        disk_transport=transport,
         disk_removable=(
             _device_property(disk, 'RM') == '1'
             or _device_property(device, 'RM') == '1'),
