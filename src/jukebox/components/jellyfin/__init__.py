@@ -136,6 +136,8 @@ def configure_jellyfin(player_ctrl, *, plugin_module_name=None,
 
     enabled = cfg.setndefault('players', 'jellyfin', 'enabled', value=False)
     host = cfg.setndefault('players', 'jellyfin', 'host', value='')
+    fallback_host = cfg.setndefault(
+        'players', 'jellyfin', 'fallback_host', value='')
     username = cfg.setndefault('players', 'jellyfin', 'username', value='')
     password = load_password(cfg)
     token_file = cfg.setndefault(
@@ -206,6 +208,7 @@ def configure_jellyfin(player_ctrl, *, plugin_module_name=None,
     token_store = JellyfinTokenStore(token_file)
     api = JellyfinApiClient(
         host, username=username, password=password,
+        fallback_host=fallback_host,
         timeout=request_timeout,
         token_store=token_store,
         device_id=_resolve_device_id(token_store, configured_device_id))

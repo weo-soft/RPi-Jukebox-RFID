@@ -2210,6 +2210,37 @@ def test_configure_jellyfin_uses_login_credentials(tmp_path, monkeypatch):
     assert backend._api._access_token is None
 
 
+def test_configure_jellyfin_passes_the_fallback_host(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        'jukebox.multitimer.GenericEndlessTimerClass', FakeTimer)
+    api = make_api()
+    api_client_class = Mock(return_value=api)
+    monkeypatch.setattr(
+        'components.jellyfin.JellyfinApiClient', api_client_class)
+    enable_jellyfin(
+        tmp_path, fallback_host='https://jellyfin.example.org')
+
+    configure_jellyfin(make_player_ctrl())
+
+    assert api_client_class.call_args.kwargs['fallback_host'] == (
+        'https://jellyfin.example.org')
+
+
+def test_configure_jellyfin_default_fallback_host_is_empty(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        'jukebox.multitimer.GenericEndlessTimerClass', FakeTimer)
+    api = make_api()
+    api_client_class = Mock(return_value=api)
+    monkeypatch.setattr(
+        'components.jellyfin.JellyfinApiClient', api_client_class)
+    enable_jellyfin(tmp_path)
+
+    configure_jellyfin(make_player_ctrl())
+
+    assert api_client_class.call_args.kwargs['fallback_host'] == ''
+
+
 def test_configure_jellyfin_leaves_the_config_file_untouched(tmp_path):
     """An incomplete setup registers nothing and writes no file."""
     cfg = reset_cfg()

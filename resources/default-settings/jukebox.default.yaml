@@ -128,6 +128,9 @@ players:
     enabled: false
     # Full URL to your Jellyfin server (12.0 or newer).
     host: ''
+    # Optional full URL of the same Jellyfin server. It is used when host
+    # cannot be reached; after 60 seconds host is tried again first.
+    fallback_host: ''
     # Credentials of a Jellyfin user. The login token inherits that user's
     # library permissions, so a dedicated user with access to the music
     # library is recommended. The password is stored in shared/secrets.

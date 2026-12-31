@@ -37,6 +37,7 @@ def test_get_jellyfin_settings_returns_defaults_without_secrets():
 
     assert settings['enabled'] is False
     assert settings['host'] == ''
+    assert settings['fallback_host'] == ''
     assert settings['username'] == ''
     assert settings['has_password'] is False
     assert settings['catalog_cache_ttl'] == 300
@@ -73,6 +74,47 @@ def test_set_jellyfin_settings_updates_values():
     assert settings['catalog_cache_ttl'] == 120.0
     assert settings['request_timeout'] == 45.0
     assert 'password' not in settings
+
+
+def test_set_jellyfin_settings_stores_and_clears_fallback_host():
+    misc.set_jellyfin_settings({
+        'fallback_host': 'https://jellyfin.example.org',
+    })
+    assert misc.get_jellyfin_settings()['fallback_host'] == (
+        'https://jellyfin.example.org')
+
+    misc.set_jellyfin_settings({'fallback_host': ''})
+    assert misc.get_jellyfin_settings()['fallback_host'] == ''
+
+
+def test_enabled_jellyfin_still_requires_a_host_with_fallback():
+    with pytest.raises(ValueError):
+        misc.set_jellyfin_settings({
+            'enabled': True,
+            'host': '',
+            'username': 'user',
+            'password': 'pw',
+            'fallback_host': 'https://jellyfin.example.org',
+        })
+
+
+def test_fallback_host_change_keeps_the_stored_token(tmp_path):
+    from components.jellyfin.jellyfin_token_store import JellyfinTokenStore
+    from jukebox.secretstore import SecretStore
+
+    host = 'http://jellyfin.local:8096'
+    SecretStore('jellyfin', tmp_path / 'secrets').set(
+        'password', 'stored-pw')
+    token_store = JellyfinTokenStore(tmp_path / 'jellyfin_token.json')
+    device_id = token_store.device_id()
+    token_store.save('token', 'user-id', 'user', device_id, host)
+
+    misc.set_jellyfin_settings({
+        'fallback_host': 'https://jellyfin.example.org',
+    })
+
+    assert token_store.load('user', device_id, host) == (
+        'token', 'user-id')
 
 
 def test_set_jellyfin_settings_empty_secret_keeps_stored_value(tmp_path):

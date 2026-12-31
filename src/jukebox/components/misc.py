@@ -142,6 +142,7 @@ def set_app_settings(settings={}):
 JELLYFIN_SETTINGS_DEFAULTS = {
     'enabled': False,
     'host': '',
+    'fallback_host': '',
     'username': '',
     'password': '',
     'catalog_cache_ttl': 300,
