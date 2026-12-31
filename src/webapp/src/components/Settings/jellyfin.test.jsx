@@ -25,6 +25,7 @@ vi.mock('react-i18next', () => ({
 const baseSettings = {
   enabled: false,
   host: '',
+  fallback_host: '',
   username: '',
   has_password: false,
   catalog_cache_ttl: 300,
@@ -59,6 +60,9 @@ describe('SettingsJellyfin', () => {
 
     expect(await screen.findByLabelText('settings.jellyfin.host'))
       .toBeInTheDocument();
+    expect(
+      screen.getByLabelText('settings.jellyfin.fallback-host'),
+    ).toBeInTheDocument();
     expect(request).toHaveBeenCalledWith('getJellyfinSettings');
 
     const password = screen.getByLabelText('settings.jellyfin.password');
@@ -94,6 +98,7 @@ describe('SettingsJellyfin', () => {
       settings: {
         enabled: false,
         host: '',
+        fallback_host: '',
         username: '',
         catalog_cache_ttl: 300,
         request_timeout: 30,
@@ -250,5 +255,123 @@ describe('SettingsJellyfin', () => {
     expect(
       await screen.findByText('Connection test failed'),
     ).toBeInTheDocument();
+  });
+
+  test('loads and saves the fallback address', async () => {
+    const user = userEvent.setup();
+    request.mockImplementation(async (command) => {
+      if (command === 'getJellyfinSettings') {
+        return {
+          result: {
+            ...baseSettings,
+            host: 'http://192.168.1.10:8096',
+            fallback_host: 'https://jellyfin.example.org',
+          },
+          error: null,
+        };
+      }
+      return { result: baseSettings, error: null };
+    });
+    await renderJellyfin();
+
+    const fallback = await screen.findByLabelText(
+      'settings.jellyfin.fallback-host',
+    );
+    expect(fallback).toHaveValue('https://jellyfin.example.org');
+
+    await user.clear(fallback);
+    await user.type(fallback, 'https://fallback.example.org');
+    await user.click(
+      screen.getByRole('button', { name: 'settings.jellyfin.save' }),
+    );
+
+    expect(request).toHaveBeenCalledWith('setJellyfinSettings', {
+      settings: expect.objectContaining({
+        fallback_host: 'https://fallback.example.org',
+      }),
+    });
+  });
+
+  test('saves an empty fallback address without touching the password', async () => {
+    const user = userEvent.setup();
+    request.mockImplementation(async (command) => {
+      if (command === 'getJellyfinSettings') {
+        return {
+          result: {
+            ...baseSettings,
+            has_password: true,
+            fallback_host: 'https://jellyfin.example.org',
+          },
+          error: null,
+        };
+      }
+      return { result: baseSettings, error: null };
+    });
+    await renderJellyfin();
+
+    const fallback = await screen.findByLabelText(
+      'settings.jellyfin.fallback-host',
+    );
+    await user.clear(fallback);
+    await user.click(
+      screen.getByRole('button', { name: 'settings.jellyfin.save' }),
+    );
+
+    expect(request).toHaveBeenCalledWith('setJellyfinSettings', {
+      settings: {
+        enabled: false,
+        host: '',
+        fallback_host: '',
+        username: '',
+        catalog_cache_ttl: 300,
+        request_timeout: 30,
+      },
+    });
+  });
+
+  test('tests the fallback address and adopts the found address', async () => {
+    const user = userEvent.setup();
+    request.mockImplementation(async (command) => {
+      if (command === 'getJellyfinSettings') {
+        return { result: baseSettings, error: null };
+      }
+      if (command === 'testJellyfinConnection') {
+        return {
+          result: {
+            found: true,
+            url: 'https://jellyfin.example.org',
+            candidates: ['http://fallback.example.org:8096'],
+          },
+          error: null,
+        };
+      }
+      return { result: null, error: null };
+    });
+    await renderJellyfin();
+
+    await user.type(
+      await screen.findByLabelText('settings.jellyfin.fallback-host'),
+      'fallback.example.org',
+    );
+    await user.click(
+      screen.getByRole('button', {
+        name: 'settings.jellyfin.test-fallback',
+      }),
+    );
+
+    expect(request).toHaveBeenCalledWith('testJellyfinConnection', {
+      host: 'fallback.example.org',
+    });
+    expect(
+      await screen.findByText('settings.jellyfin.test-found'),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: 'settings.jellyfin.test-adopt' }),
+    );
+    expect(
+      screen.getByLabelText('settings.jellyfin.fallback-host'),
+    ).toHaveValue('https://jellyfin.example.org');
+    expect(screen.getByLabelText('settings.jellyfin.host')).toHaveValue('');
   });
 });

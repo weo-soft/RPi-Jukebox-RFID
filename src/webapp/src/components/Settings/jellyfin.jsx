@@ -24,15 +24,22 @@ import WifiTetheringIcon from '@mui/icons-material/WifiTethering';
 
 import request from '../../utils/request';
 
+const EMPTY_CONNECTION_TEST = {
+  testing: false,
+  error: null,
+  result: null,
+};
+
 const SettingsJellyfin = () => {
   const { t } = useTranslation();
   const [settings, setSettings] = useState(null);
   const [form, setForm] = useState({});
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
-  const [isTesting, setIsTesting] = useState(false);
-  const [testError, setTestError] = useState(null);
-  const [testResult, setTestResult] = useState(null);
+  const [connectionTests, setConnectionTests] = useState({
+    host: { ...EMPTY_CONNECTION_TEST },
+    fallback_host: { ...EMPTY_CONNECTION_TEST },
+  });
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(false);
 
@@ -52,6 +59,7 @@ const SettingsJellyfin = () => {
     setForm({
       enabled: Boolean(loaded.enabled),
       host: loaded.host || '',
+      fallback_host: loaded.fallback_host || '',
       username: loaded.username || '',
       // The secret is never pre-filled: the backend only reports whether a
       // password is stored (has_password).
@@ -66,6 +74,13 @@ const SettingsJellyfin = () => {
     loadSettings();
   }, []);
 
+  const setConnectionTest = (field, update) => {
+    setConnectionTests((previous) => ({
+      ...previous,
+      [field]: { ...previous[field], ...update },
+    }));
+  };
+
   const handleChange = (key) => (event) => {
     setForm((previous) => ({
       ...previous,
@@ -74,31 +89,42 @@ const SettingsJellyfin = () => {
         : event.target.value,
     }));
     setSuccess(false);
-    if (key === 'host') setTestResult(null);
+    if (key === 'host' || key === 'fallback_host') {
+      setConnectionTest(key, { ...EMPTY_CONNECTION_TEST });
+    }
   };
 
-  const handleTestConnection = async () => {
-    setIsTesting(true);
-    setTestError(null);
-    setTestResult(null);
+  const handleTestConnection = (field) => async () => {
+    setConnectionTest(field, {
+      testing: true,
+      error: null,
+      result: null,
+    });
     const { result, error: requestError } = await request(
       'testJellyfinConnection',
-      { host: String(form.host || '').trim() },
+      { host: String(form[field] || '').trim() },
     );
     if (requestError) {
-      setTestError(typeof requestError === 'string'
-        ? requestError
-        : requestError.message);
-      setIsTesting(false);
+      setConnectionTest(field, {
+        testing: false,
+        error: typeof requestError === 'string'
+          ? requestError
+          : requestError.message,
+        result: null,
+      });
       return;
     }
-    setTestResult(result || { found: false, url: null, candidates: [] });
-    setIsTesting(false);
+    setConnectionTest(field, {
+      testing: false,
+      error: null,
+      result: result || { found: false, url: null, candidates: [] },
+    });
   };
 
-  const handleAdoptFoundAddress = () => {
-    if (testResult?.url) {
-      setForm((previous) => ({ ...previous, host: testResult.url }));
+  const handleAdoptFoundAddress = (field) => () => {
+    const url = connectionTests[field]?.result?.url;
+    if (url) {
+      setForm((previous) => ({ ...previous, [field]: url }));
       setSuccess(false);
     }
   };
@@ -111,6 +137,7 @@ const SettingsJellyfin = () => {
     const payload = {
       enabled: Boolean(form.enabled),
       host: String(form.host || '').trim(),
+      fallback_host: String(form.fallback_host || '').trim(),
       username: String(form.username || '').trim(),
       catalog_cache_ttl: Number(form.catalog_cache_ttl),
       request_timeout: Number(form.request_timeout),
@@ -160,6 +187,77 @@ const SettingsJellyfin = () => {
     />
   );
 
+  const renderAddressField = (field, labelKey, placeholder, testLabelKey) => {
+    const connectionTest = connectionTests[field] || EMPTY_CONNECTION_TEST;
+    return (
+      <Grid>
+        <Grid container spacing={1} sx={{ flexWrap: 'nowrap' }}>
+          <Grid sx={{ flexGrow: 1 }}>
+            <TextField
+              fullWidth
+              label={t(labelKey)}
+              onChange={handleChange(field)}
+              placeholder={placeholder}
+              size="small"
+              value={form[field] || ''}
+            />
+          </Grid>
+          <Grid sx={{ alignSelf: 'center' }}>
+            <Button
+              disabled={
+                connectionTest.testing || !String(form[field] || '').trim()
+              }
+              onClick={handleTestConnection(field)}
+              startIcon={connectionTest.testing
+                ? <CircularProgress size={16} />
+                : <WifiTetheringIcon />}
+              variant="outlined"
+            >
+              {t(testLabelKey)}
+            </Button>
+          </Grid>
+        </Grid>
+        {connectionTest.error &&
+          <Alert severity="error" sx={{ marginTop: 1 }}>
+            {connectionTest.error}
+          </Alert>
+        }
+        {connectionTest.result?.found &&
+          <Alert severity="success" sx={{ marginTop: 1 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center' }}>
+              <Box sx={{ flexGrow: 1 }}>
+                {t('settings.jellyfin.test-found', {
+                  url: connectionTest.result.url,
+                })}
+              </Box>
+              <Button
+                onClick={handleAdoptFoundAddress(field)}
+                size="small"
+              >
+                {t('settings.jellyfin.test-adopt')}
+              </Button>
+            </Box>
+          </Alert>
+        }
+        {connectionTest.result && !connectionTest.result.found &&
+          <Alert severity="warning" sx={{ marginTop: 1 }}>
+            {t('settings.jellyfin.test-not-found')}
+            {connectionTest.result.candidates?.length > 0 && (
+              <Box sx={{ marginTop: 0.5 }}>
+                {t('settings.jellyfin.test-candidates')}
+                <Box component="ul" sx={{ margin: 0.5, paddingLeft: 2 }}>
+                  {connectionTest.result.candidates.map((candidate) => (
+                    <li key={candidate}>{candidate}</li>
+                  ))}
+                </Box>
+              </Box>
+            )}
+          </Alert>
+        }
+      </Grid>
+    );
+  };
+
   if (isLoading && !settings) {
     return (
       <SettingsSection id="jellyfin" title={t('settings.jellyfin.title')}>
@@ -183,66 +281,22 @@ const SettingsJellyfin = () => {
               label={t('settings.jellyfin.enabled')}
             />
           </Grid>
+          {renderAddressField(
+            'host',
+            'settings.jellyfin.host',
+            'http://192.168.1.10:8096',
+            'settings.jellyfin.test',
+          )}
+          {renderAddressField(
+            'fallback_host',
+            'settings.jellyfin.fallback-host',
+            'https://jellyfin.example.org',
+            'settings.jellyfin.test-fallback',
+          )}
           <Grid>
-            <Grid container spacing={1} sx={{ flexWrap: 'nowrap' }}>
-              <Grid sx={{ flexGrow: 1 }}>
-                <TextField
-                  fullWidth
-                  label={t('settings.jellyfin.host')}
-                  onChange={handleChange('host')}
-                  placeholder="192.168.1.10"
-                  size="small"
-                  value={form.host || ''}
-                />
-              </Grid>
-              <Grid sx={{ alignSelf: 'center' }}>
-                <Button
-                  disabled={isTesting || !String(form.host || '').trim()}
-                  onClick={handleTestConnection}
-                  startIcon={isTesting
-                    ? <CircularProgress size={16} />
-                    : <WifiTetheringIcon />}
-                  variant="outlined"
-                >
-                  {t('settings.jellyfin.test')}
-                </Button>
-              </Grid>
-            </Grid>
-            {testError &&
-              <Alert severity="error" sx={{ marginTop: 1 }}>
-                {testError}
-              </Alert>
-            }
-            {testResult?.found &&
-              <Alert severity="success" sx={{ marginTop: 1 }}>
-                <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                  <Box sx={{ flexGrow: 1 }}>
-                    {t('settings.jellyfin.test-found', { url: testResult.url })}
-                  </Box>
-                  <Button
-                    onClick={handleAdoptFoundAddress}
-                    size="small"
-                  >
-                    {t('settings.jellyfin.test-adopt')}
-                  </Button>
-                </Box>
-              </Alert>
-            }
-            {testResult && !testResult.found &&
-              <Alert severity="warning" sx={{ marginTop: 1 }}>
-                {t('settings.jellyfin.test-not-found')}
-                {testResult.candidates?.length > 0 && (
-                  <Box sx={{ marginTop: 0.5 }}>
-                    {t('settings.jellyfin.test-candidates')}
-                    <Box component="ul" sx={{ margin: 0.5, paddingLeft: 2 }}>
-                      {testResult.candidates.map((candidate) => (
-                        <li key={candidate}>{candidate}</li>
-                      ))}
-                    </Box>
-                  </Box>
-                )}
-              </Alert>
-            }
+            <Alert severity="info">
+              {t('settings.jellyfin.fallback-hint')}
+            </Alert>
           </Grid>
           <Grid>
             <TextField

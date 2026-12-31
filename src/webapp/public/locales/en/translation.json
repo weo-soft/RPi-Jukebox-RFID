@@ -513,7 +513,9 @@
     "jellyfin": {
       "title": "Jellyfin",
       "enabled": "Enable Jellyfin",
-      "host": "Server host",
+      "host": "Preferred server address",
+      "fallback-host": "Fallback server address (optional)",
+      "fallback-hint": "The preferred address is always tried first. If it cannot be reached, the fallback address is used and the preferred address is retried after 60 seconds. A stream that is already playing is not moved to the other address.",
       "username": "Username",
       "password": "Password",
       "catalog-cache-ttl": "Catalog cache TTL (seconds)",
@@ -526,6 +528,7 @@
       "save": "Save",
       "saved": "Settings saved.",
       "test": "Test",
+      "test-fallback": "Test fallback",
       "test-found": "Jellyfin server found at {{url}}",
       "test-adopt": "Use this address",
       "test-not-found": "No Jellyfin server found at any of the tested addresses.",

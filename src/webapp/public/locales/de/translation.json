@@ -513,7 +513,9 @@
     "jellyfin": {
       "title": "Jellyfin",
       "enabled": "Jellyfin aktivieren",
-      "host": "Server-Adresse",
+      "host": "Bevorzugte Server-Adresse",
+      "fallback-host": "Ersatzadresse (optional)",
+      "fallback-hint": "Die bevorzugte Adresse wird immer zuerst versucht. Ist sie nicht erreichbar, wird die Ersatzadresse verwendet und die bevorzugte Adresse nach 60 Sekunden erneut versucht. Ein bereits laufender Stream wird nicht auf die andere Adresse umgesetzt.",
       "username": "Benutzername",
       "password": "Passwort",
       "catalog-cache-ttl": "Katalog-Cache (Sekunden)",
@@ -526,6 +528,7 @@
       "save": "Speichern",
       "saved": "Einstellungen gespeichert.",
       "test": "Testen",
+      "test-fallback": "Ersatzadresse testen",
       "test-found": "Jellyfin-Server gefunden unter {{url}}",
       "test-adopt": "Adresse übernehmen",
       "test-not-found": "Kein Jellyfin-Server unter den getesteten Adressen gefunden.",
