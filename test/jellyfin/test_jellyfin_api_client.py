@@ -838,14 +838,25 @@ def test_expand_host_custom_port_is_kept():
     ]
 
 
-def test_expand_host_with_scheme_only_uses_scheme_ports():
+def test_expand_host_with_scheme_tries_default_and_jellyfin_ports():
     assert expand_jellyfin_host('http://192.168.1.10') == [
+        'http://192.168.1.10:80',
         'http://192.168.1.10:8096',
         'http://192.168.1.10:8920',
     ]
     assert expand_jellyfin_host('https://192.168.1.10') == [
+        'https://192.168.1.10:443',
         'https://192.168.1.10:8920',
         'https://192.168.1.10:8096',
+    ]
+
+
+def test_expand_host_https_url_keeps_the_default_port_candidate():
+    assert expand_jellyfin_host(
+        'https://jellyfin.angrytoaster.xyz') == [
+        'https://jellyfin.angrytoaster.xyz:443',
+        'https://jellyfin.angrytoaster.xyz:8920',
+        'https://jellyfin.angrytoaster.xyz:8096',
     ]
 
 

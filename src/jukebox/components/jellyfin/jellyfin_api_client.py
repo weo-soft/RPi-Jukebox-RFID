@@ -71,6 +71,12 @@ JELLYFIN_ADDRESS_COMBINATIONS = (
     ('https', 8096),
 )
 
+#: Default port of a URL whose scheme is given without an explicit port.
+SCHEME_DEFAULT_PORTS = {
+    'http': 80,
+    'https': 443,
+}
+
 #: HTTP status codes that indicate a gateway failure of one address. The
 #: request is repeated against the next configured address.
 RETRYABLE_STATUS_CODES = frozenset({502, 503, 504})
@@ -144,9 +150,11 @@ def expand_jellyfin_host(host):
 
     Mirrors the Jellyfin Android app: an address without a scheme is tried
     over both ``http`` and ``https``, an address without a port with the
-    standard Jellyfin ports 8096 and 8920. An explicitly given scheme or
-    port narrows the candidate list. Returns the candidate URLs (most
-    likely first) without duplicates, or an empty list for empty input.
+    standard Jellyfin ports 8096 and 8920. An explicit scheme also tries its
+    default port first (443 for https, 80 for http), so a reverse-proxy URL
+    without a port reaches the server. An explicitly given scheme or port
+    narrows the candidate list. Returns the candidate URLs (most likely
+    first) without duplicates, or an empty list for empty input.
     """
     host = (host or '').strip()
     if not host:
@@ -176,6 +184,9 @@ def expand_jellyfin_host(host):
         pairs = JELLYFIN_ADDRESS_COMBINATIONS
         if scheme:
             pairs = [pair for pair in pairs if pair[0] == scheme]
+            default_port = SCHEME_DEFAULT_PORTS.get(scheme)
+            if default_port is not None:
+                pairs = [(scheme, default_port)] + pairs
 
     candidates = []
     for candidate_scheme, candidate_port in pairs:

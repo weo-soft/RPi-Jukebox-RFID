@@ -237,6 +237,28 @@ def test_jellyfin_connection_expands_and_probes(monkeypatch):
     ]
 
 
+def test_jellyfin_connection_probes_a_full_https_url_on_port_443(monkeypatch):
+    import components.jellyfin.jellyfin_api_client as api_client
+    seen = {}
+
+    def probe(candidates, timeout=3.0):
+        seen['candidates'] = list(candidates)
+        return candidates[0]
+
+    monkeypatch.setattr(api_client, 'probe_jellyfin_host', probe)
+
+    result = misc.test_jellyfin_connection(
+        'https://jellyfin.angrytoaster.xyz')
+
+    assert result['found'] is True
+    assert result['url'] == 'https://jellyfin.angrytoaster.xyz:443'
+    assert seen['candidates'] == [
+        'https://jellyfin.angrytoaster.xyz:443',
+        'https://jellyfin.angrytoaster.xyz:8920',
+        'https://jellyfin.angrytoaster.xyz:8096',
+    ]
+
+
 def test_jellyfin_connection_reports_not_found(monkeypatch):
     import components.jellyfin.jellyfin_api_client as api_client
     monkeypatch.setattr(

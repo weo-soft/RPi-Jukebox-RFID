@@ -128,6 +128,12 @@ server URL; in a non-interactive installation set `JELLYFIN_FALLBACK_HOST`.
 An empty or missing installer value keeps an existing entry. To remove an
 entry, clear the field in the Web App or edit `jukebox.yaml`.
 
+The connection test probes a full address with a scheme first on that
+scheme's default port (443 for HTTPS, 80 for HTTP) and then on the Jellyfin
+standard ports 8096 and 8920. An address without a scheme is probed over both
+schemes with the Jellyfin ports. The daemon always uses the configured
+address itself, without adding a port.
+
 ## Use
 
 ### Web App
