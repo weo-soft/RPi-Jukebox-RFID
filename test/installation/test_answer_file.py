@@ -54,6 +54,7 @@ AUTOHOTSPOT_PASSWORD=`touch pwned`; "quoted" #hash =equals
 def test_answer_file_accepts_feature_options_and_quotes(run_installer, tmp_path):
     result = load(run_installer, tmp_path, '''ENABLE_JELLYFIN=true
 JELLYFIN_HOST="http://jellyfin.local:8096"
+JELLYFIN_FALLBACK_HOST="https://jellyfin.example.org"
 ENABLE_MCP23017=true
 MCP23017_ADDRESS=0x21
 MCP23017_I2C_BUS=2
@@ -65,7 +66,8 @@ GIT_USE_SSH=true
 EXISTING_INSTALL_ACTION=remove
 ENABLE_WEBAPP_PROD_DOWNLOAD=true
 ''', [
-        'ENABLE_JELLYFIN', 'JELLYFIN_HOST', 'ENABLE_MCP23017', 'MCP23017_ADDRESS',
+        'ENABLE_JELLYFIN', 'JELLYFIN_HOST', 'JELLYFIN_FALLBACK_HOST',
+        'ENABLE_MCP23017', 'MCP23017_ADDRESS',
         'MCP23017_I2C_BUS', 'RFID_READER_DEPS', 'RFID_READER_PARAMS', 'GIT_USER',
         'GIT_BRANCH', 'GIT_USE_SSH', 'EXISTING_INSTALL_ACTION',
         'ENABLE_WEBAPP_PROD_DOWNLOAD',
@@ -75,6 +77,7 @@ ENABLE_WEBAPP_PROD_DOWNLOAD=true
     assert result.stdout.splitlines() == [
         'ENABLE_JELLYFIN=true',
         'JELLYFIN_HOST=http://jellyfin.local:8096',
+        'JELLYFIN_FALLBACK_HOST=https://jellyfin.example.org',
         'ENABLE_MCP23017=true',
         'MCP23017_ADDRESS=0x21',
         'MCP23017_I2C_BUS=2',

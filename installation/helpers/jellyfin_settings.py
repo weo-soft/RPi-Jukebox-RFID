@@ -4,8 +4,9 @@
 Update the Jellyfin settings during installation.
 
 The helper keeps the existing ``players.jellyfin`` block, writes the password
-to the secret store and removes it from ``jukebox.yaml``. It runs before the
-application starts, so it does not need the running plugin configuration.
+to the secret store and removes it from ``jukebox.yaml``. It also stores an
+optional fallback server address without altering other keys. It runs before
+the application starts, so it does not need the running plugin configuration.
 """
 
 import argparse
@@ -24,11 +25,15 @@ SECRET_PROVIDER = 'jellyfin'
 PASSWORD_KEY = 'password'
 
 
-def _load_class(module_name, path, class_name):
+def _load_attribute(module_name, path, attribute):
     spec = importlib.util.spec_from_file_location(module_name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return getattr(module, class_name)
+    return getattr(module, attribute)
+
+
+def _load_class(module_name, path, class_name):
+    return _load_attribute(module_name, path, class_name)
 
 
 def _secret_store_class():
@@ -43,6 +48,13 @@ def _token_store_class():
         '_phoniebox_jellyfin_token_store',
         APP_ROOT / 'components' / 'jellyfin' / 'jellyfin_token_store.py',
         'JellyfinTokenStore')
+
+
+def _normalize_host():
+    return _load_attribute(
+        '_phoniebox_endpoint_resolver',
+        APP_ROOT / 'components' / 'jellyfin' / 'endpoint_resolver.py',
+        'normalize_jellyfin_host')
 
 
 def _resolve(base, value):
@@ -79,8 +91,13 @@ def _clear_token(token_file, app_root, stderr):
 
 
 def update_jellyfin_settings(config_path, host, username, password,
-                             app_root=APP_ROOT, stderr=sys.stderr):
-    """Update host, username, password and the secret-backed configuration."""
+                             fallback_host='', app_root=APP_ROOT,
+                             stderr=sys.stderr):
+    """Update the Jellyfin addresses, login and secret-backed configuration.
+
+    An empty ``fallback_host`` keeps an existing fallback entry, matching an
+    installation run without that option.
+    """
     config_path = Path(config_path)
     data = _load(config_path)
     players = data.get('players')
@@ -94,6 +111,9 @@ def update_jellyfin_settings(config_path, host, username, password,
     jellyfin['host'] = host
     if username:
         jellyfin['username'] = username
+    normalized_fallback = _normalize_host()(fallback_host)
+    if normalized_fallback:
+        jellyfin['fallback_host'] = normalized_fallback
 
     secrets = data.get('secrets')
     secrets_path = (secrets.get('path')
@@ -130,13 +150,15 @@ def main(argv=None):
     parser.add_argument('--config', required=True)
     args = parser.parse_args(argv)
     host = os.environ.get('JELLYFIN_HOST', '').strip()
+    fallback_host = os.environ.get('JELLYFIN_FALLBACK_HOST', '')
     username = os.environ.get('JELLYFIN_USERNAME', '').strip()
     password = os.environ.get('JELLYFIN_PASSWORD', '')
     if not host:
         print('ERROR: JELLYFIN_HOST is required', file=sys.stderr)
         return 2
     try:
-        update_jellyfin_settings(args.config, host, username, password)
+        update_jellyfin_settings(
+            args.config, host, username, password, fallback_host)
     except (OSError, ValueError) as error:
         print(f'ERROR: Could not update the Jellyfin settings: {error}',
               file=sys.stderr)

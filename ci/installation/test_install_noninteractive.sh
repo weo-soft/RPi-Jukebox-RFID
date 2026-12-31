@@ -39,6 +39,7 @@ SPOTIFY_REDIRECT_URI="http://example.test/callback"
 SPOTIFY_DEVICE_NAME="Kitchen"
 ENABLE_JELLYFIN="true"
 JELLYFIN_HOST="http://jellyfin.local:8096"
+JELLYFIN_FALLBACK_HOST="https://jellyfin.example.org"
 JELLYFIN_USERNAME="jelly"
 JELLYFIN_PASSWORD="secret-pw"
 ENABLE_MCP23017="true"
@@ -59,6 +60,7 @@ source "${REPOSITORY_ROOT}/installation/includes/01_default_config.sh"
 [[ "${SPOTIFY_DEVICE_NAME}" == "Kitchen" ]]
 [[ "${ENABLE_JELLYFIN}" == "true" ]]
 [[ "${JELLYFIN_HOST}" == "http://jellyfin.local:8096" ]]
+[[ "${JELLYFIN_FALLBACK_HOST}" == "https://jellyfin.example.org" ]]
 [[ "${JELLYFIN_USERNAME}" == "jelly" ]]
 [[ "${JELLYFIN_PASSWORD}" == "secret-pw" ]]
 [[ "${ENABLE_MCP23017}" == "true" ]]
@@ -73,10 +75,12 @@ source "${REPOSITORY_ROOT}/installation/includes/01_default_config.sh"
 unset ENABLE_SAMBA SETUP_SPOTIFY ENABLE_JELLYFIN ENABLE_MCP23017
 unset MCP23017_ADDRESS MCP23017_I2C_BUS RFID_READER_DEPS RFID_READER_PARAMS
 unset GIT_USE_SSH EXISTING_INSTALL_ACTION
+unset JELLYFIN_FALLBACK_HOST
 source "${REPOSITORY_ROOT}/installation/includes/01_default_config.sh"
 [[ "${ENABLE_SAMBA}" == "false" ]]
 [[ "${SETUP_SPOTIFY}" == "false" ]]
 [[ "${ENABLE_JELLYFIN}" == "false" ]]
+[[ "${JELLYFIN_FALLBACK_HOST}" == "" ]]
 [[ "${ENABLE_MCP23017}" == "false" ]]
 [[ "${MCP23017_ADDRESS}" == "0x20" ]]
 [[ "${MCP23017_I2C_BUS}" == "1" ]]
@@ -330,6 +334,7 @@ ENABLE_SAMBA=true
 ENABLE_AUTOHOTSPOT=false
 ENABLE_STATIC_IP=false
 ENABLE_JELLYFIN=false
+JELLYFIN_FALLBACK_HOST=https://jellyfin.example.org
 ENABLE_MCP23017=true
 MCP23017_ADDRESS=0x21
 MCP23017_I2C_BUS=2
@@ -338,6 +343,8 @@ _run_customize_options
 [[ "${ENABLE_MCP23017}" == "true" ]] || fail "MCP23017 option was not loaded from the answer file"
 [[ "${MCP23017_ADDRESS}" == "0x21" ]] || fail "MCP23017 address was not loaded from the answer file"
 [[ "${MCP23017_I2C_BUS}" == "2" ]] || fail "MCP23017 bus was not loaded from the answer file"
+[[ "${JELLYFIN_FALLBACK_HOST}" == "https://jellyfin.example.org" ]] \
+    || fail "Jellyfin fallback host was not loaded from the answer file"
 ANSWER_FILE=""
 
 # --- _run_setup_rfid_reader() forwards the module in non-interactive mode ---

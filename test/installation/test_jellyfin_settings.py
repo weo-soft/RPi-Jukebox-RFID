@@ -19,7 +19,11 @@ SPEC.loader.exec_module(MODULE)
 HOST = 'http://jellyfin.local:8096'
 
 
-def write_config(path, secrets_path, token_file, password='yaml-pw'):
+def write_config(path, secrets_path, token_file, password='yaml-pw',
+                 fallback_host=None):
+    fallback_line = (
+        f'    fallback_host: {fallback_host}\n'
+        if fallback_host is not None else '')
     text = (
         '# Keep this comment\n'
         'secrets:\n'
@@ -28,6 +32,7 @@ def write_config(path, secrets_path, token_file, password='yaml-pw'):
         '  jellyfin:\n'
         '    enabled: false\n'
         '    host: http://old-host:8096\n'
+        f'{fallback_line}'
         '    username: old-user\n'
         f'    password: {password}\n'
         '    catalog_cache_ttl: 120\n'
@@ -146,6 +151,8 @@ def test_main_reads_credentials_from_environment(tmp_path, monkeypatch):
     token_path = tmp_path / 'jellyfin_token.json'
     write_config(config_path, secrets_path, token_path, password='yaml-pw')
     monkeypatch.setenv('JELLYFIN_HOST', 'http://env-host:8096')
+    monkeypatch.setenv(
+        'JELLYFIN_FALLBACK_HOST', 'https://env-fallback.example.org')
     monkeypatch.setenv('JELLYFIN_USERNAME', 'env-user')
     monkeypatch.setenv('JELLYFIN_PASSWORD', 'env-pw')
 
@@ -153,6 +160,57 @@ def test_main_reads_credentials_from_environment(tmp_path, monkeypatch):
 
     jellyfin = read_config(config_path)['players']['jellyfin']
     assert jellyfin['host'] == 'http://env-host:8096'
+    assert jellyfin['fallback_host'] == 'https://env-fallback.example.org'
     assert jellyfin['username'] == 'env-user'
     assert SecretStore('jellyfin', secrets_path).get(
         'password') == 'env-pw'
+
+
+def test_helper_stores_and_normalizes_the_fallback_host(tmp_path):
+    config_path = tmp_path / 'jukebox.yaml'
+    secrets_path = tmp_path / 'secrets'
+    token_path = tmp_path / 'jellyfin_token.json'
+    write_config(
+        config_path, secrets_path, token_path,
+        fallback_host='https://old-fallback.example.org')
+
+    MODULE.update_jellyfin_settings(
+        config_path, HOST, 'old-user', '', 'fallback.example.org')
+
+    jellyfin = read_config(config_path)['players']['jellyfin']
+    assert jellyfin['fallback_host'] == 'http://fallback.example.org'
+    assert jellyfin['catalog_cache_ttl'] == 120
+    assert jellyfin['request_timeout'] == 45
+    assert jellyfin['device_id'] == 'installation-device'
+
+
+def test_helper_keeps_an_existing_fallback_when_the_input_is_empty(
+        tmp_path):
+    config_path = tmp_path / 'jukebox.yaml'
+    secrets_path = tmp_path / 'secrets'
+    token_path = tmp_path / 'jellyfin_token.json'
+    write_config(
+        config_path, secrets_path, token_path,
+        fallback_host='https://old-fallback.example.org')
+
+    MODULE.update_jellyfin_settings(
+        config_path, HOST, 'old-user', '', '')
+
+    jellyfin = read_config(config_path)['players']['jellyfin']
+    assert jellyfin['fallback_host'] == 'https://old-fallback.example.org'
+
+
+def test_helper_keeps_an_existing_fallback_when_the_argument_is_omitted(
+        tmp_path):
+    config_path = tmp_path / 'jukebox.yaml'
+    secrets_path = tmp_path / 'secrets'
+    token_path = tmp_path / 'jellyfin_token.json'
+    write_config(
+        config_path, secrets_path, token_path,
+        fallback_host='https://old-fallback.example.org')
+
+    MODULE.update_jellyfin_settings(
+        config_path, HOST, 'old-user', '')
+
+    jellyfin = read_config(config_path)['players']['jellyfin']
+    assert jellyfin['fallback_host'] == 'https://old-fallback.example.org'

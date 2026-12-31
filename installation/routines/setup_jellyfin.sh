@@ -7,6 +7,7 @@ _jellyfin_write_config() {
   # the secret store. Values travel through the environment, never through
   # the command line.
   JELLYFIN_HOST="$JELLYFIN_HOST" \
+  JELLYFIN_FALLBACK_HOST="${JELLYFIN_FALLBACK_HOST:-}" \
   JELLYFIN_USERNAME="${JELLYFIN_USERNAME:-}" \
   JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-}" \
   "${VIRTUAL_ENV}/bin/python3" \
@@ -42,6 +43,8 @@ _jellyfin_set_user_config() {
 
   print_lc "    Enter your Jellyfin server URL (e.g. http://jellyfin.local:8096):"
   read -r JELLYFIN_HOST
+  print_lc "    Enter an optional Jellyfin fallback server URL (leave empty to keep the current value):"
+  read -r JELLYFIN_FALLBACK_HOST
 
   unset JELLYFIN_USERNAME JELLYFIN_PASSWORD
   print_lc "    Enter the Jellyfin username:"
