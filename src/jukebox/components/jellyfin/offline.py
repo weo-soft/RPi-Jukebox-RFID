@@ -803,11 +803,17 @@ class JellyfinOffline:
     def _refresh_storage(self, force=False):
         target = self._settings.target
         with self._lock:
-            if (not force and self._store is not None
+            if (self._store is not None
                     and self._store_target == target
                     and self._storage_available):
-                self._bind_identity(self._store)
-                return
+                if not force:
+                    self._bind_identity(self._store)
+                    return
+                root, error = self._resolve_target_root(target, prepare=False)
+                if (error is None
+                        and self._store.root == Path(root).expanduser()):
+                    self._bind_identity(self._store)
+                    return
             root, error = self._resolve_target_root(target)
             if error:
                 self._storage_available = False

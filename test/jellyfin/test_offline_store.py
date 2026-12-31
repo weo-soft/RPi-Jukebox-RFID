@@ -344,6 +344,25 @@ def test_corrupt_index_is_recreated(tmp_path):
     assert store.identity_ok is True
 
 
+def test_locked_index_is_not_recreated(tmp_path, monkeypatch, caplog):
+    root = tmp_path / 'offline'
+    store = OfflineStore(root, host=HOST, user_id=USER_ID)
+    store.upsert_track('track-1', 'album-1', _track())
+
+    def locked_ensure_schema(_connection):
+        raise sqlite3.OperationalError('database is locked')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            OfflineStore, '_ensure_schema',
+            staticmethod(locked_ensure_schema))
+        with pytest.raises(sqlite3.OperationalError):
+            OfflineStore(root, host=HOST, user_id=USER_ID)
+        assert 'recreating it' not in caplog.text
+    reopened = OfflineStore(root, host=HOST, user_id=USER_ID)
+    assert reopened.get_track('track-1') is not None
+
+
 def test_requests_and_items(tmp_path):
     store = OfflineStore(tmp_path / 'offline', host=HOST, user_id=USER_ID)
     request_id = store.create_request(

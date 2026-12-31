@@ -262,6 +262,11 @@ class OfflineStore:
         try:
             with self._lock, self._db() as connection:
                 self._ensure_schema(connection)
+        except sqlite3.OperationalError:
+            # A transient lock is not evidence of a damaged index; let it
+            # propagate and retry on the next caller instead of deleting
+            # the user's offline metadata.
+            raise
         except sqlite3.DatabaseError as error:
             logger.warning(
                 "Offline index %s is unreadable (%s); recreating it",

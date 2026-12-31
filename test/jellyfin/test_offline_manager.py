@@ -173,6 +173,22 @@ class FakePublisher:
         self.messages.append((topic, payload))
 
 
+class FakeUsbStorage:
+    def __init__(self, uuid, mount_point):
+        self.uuid = uuid
+        self.mount_point = str(mount_point)
+
+    def get_status(self):
+        return {
+            'mounts': [{
+                'uuid': self.uuid,
+                'state': 'mounted',
+                'mount_point': self.mount_point,
+                'read_only': False,
+            }],
+        }
+
+
 class FakeCoverCache:
     def __init__(self, fail=False):
         self.pinned = []
@@ -819,6 +835,31 @@ def test_status_contains_request_progress_and_storage(make_manager):
         assert key in status
     assert status['storage_target'] == 'internal'
     assert status['requests'][0]['kind'] == 'items'
+
+
+def test_unchanged_usb_mount_keeps_the_offline_store(
+        make_manager, tmp_path):
+    uuid = '35333968-3a44-474b-af39-4e0cabf3bcd4'
+    first_mount = tmp_path / 'usb-first'
+    second_mount = tmp_path / 'usb-second'
+    first_mount.mkdir()
+    second_mount.mkdir()
+    usb_storage = FakeUsbStorage(uuid, first_mount)
+    settings = OfflineSettings(
+        tmp_path / 'internal', target=f'usb:{uuid}', min_free_mb=0)
+    manager, _api = make_manager(
+        settings=settings, usb_storage=usb_storage)
+    first_store = manager._store
+    assert first_store.root == first_mount / '.phoniebox' / 'jellyfin-offline'
+
+    manager._refresh_storage(force=True)
+    assert manager._store is first_store
+
+    usb_storage.mount_point = str(second_mount)
+    manager._refresh_storage(force=True)
+    assert manager._store is not first_store
+    assert manager._store.root == (
+        second_mount / '.phoniebox' / 'jellyfin-offline')
 
 
 def test_confirm_unknown_and_cancel_unknown(make_manager):
