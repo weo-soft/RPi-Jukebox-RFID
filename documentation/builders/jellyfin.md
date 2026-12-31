@@ -53,6 +53,7 @@ players:
   jellyfin:
     enabled: true
     host: "http://jellyfin.local:8096"
+    fallback_host: "https://jellyfin.example.org"  # optional
     username: "phoniebox"
     token_file: ../../shared/settings/jellyfin_token.json
     device_id: ""            # optional: set explicitly on a cloned SD card
@@ -90,6 +91,43 @@ restarts.
 
 Restart the daemon: `sudo systemctl restart jukebox-daemon`
 
+### Server address fallback
+
+`host` is the preferred address and the identity of the server. The optional
+`fallback_host` names a second base URL for the same Jellyfin server and the
+same user. Leave it empty to use only the preferred address.
+
+- The preferred address is always tried first. The fallback is used when the
+  preferred address cannot be reached on the transport layer: connection, DNS,
+  TLS or socket errors, a timeout before the response headers arrive, HTTP
+  502, 503 or 504, or a transport error while reading a buffered JSON or cover
+  response. HTTP 401, 403, 404, 429 and 500 do not switch the address. A 401
+  still triggers the usual single re-login.
+- After a failed preferred address, it is skipped for 60 seconds while the
+  fallback is used. When the interval has elapsed, the next request tries the
+  preferred address again; a successful response clears the failure state.
+  With a single address the behavior is unchanged.
+- With a fallback configured, each connection attempt waits at most 3 seconds
+  (or `request_timeout` when that is shorter); `request_timeout` still limits
+  the response read.
+- A stream that is already playing is not moved to the other address. The
+  address is chosen until the response headers arrive; a new request, a new
+  title or a new playback attempt uses the reachable address. The MPD queue
+  keeps the local stream-proxy URLs either way.
+- Token, catalog, cover and offline data stay bound to `host`. Switching
+  between the two addresses does not change that identity; changing `host`
+  itself still requires a fresh login.
+- Both addresses are treated as the same server. The box does not verify that
+  they reach the same Jellyfin instance. Configure both addresses for the
+  same server and user and prefer HTTPS for the fallback address.
+
+The addresses are configured under **Settings → Jellyfin** in two separate
+fields, each with its own connection test. They take effect after a daemon
+restart. The installer asks for the optional fallback address after the
+server URL; in a non-interactive installation set `JELLYFIN_FALLBACK_HOST`.
+An empty or missing installer value keeps an existing entry. To remove an
+entry, clear the field in the Web App or edit `jukebox.yaml`.
+
 ## Use
 
 ### Web App
@@ -97,11 +135,12 @@ Restart the daemon: `sudo systemctl restart jukebox-daemon`
 Open the **Library** page. A **Jellyfin** source tab appears with
 **Albums**. Browse, play, and create RFID cards as with the local library.
 
-The plugin is configured under **Settings → Jellyfin**: server address,
-username, password, catalog cache TTL and request timeout. The password is
-never displayed; enter a new value to change it. The stream proxy remains on
-the loopback interface unless configured otherwise; see the stream proxy note
-under [Known limitations](#known-limitations).
+The plugin is configured under **Settings → Jellyfin**: preferred server
+address, optional fallback server address, username, password, catalog cache
+TTL and request timeout. The password is never displayed; enter a new value
+to change it. The stream proxy remains on the loopback interface unless
+configured otherwise; see the stream proxy note under
+[Known limitations](#known-limitations).
 
 ### Offline playback
 
@@ -189,6 +228,10 @@ rfid_card_02:
   are played by MPD).
 - **Jellyfin source shows an error while local library works** — the Jellyfin
   server is offline or unreachable; the local MPD library is unaffected.
+- **The fallback address is not used** — the preferred address answered an
+  HTTP error. Only transport failures and HTTP 502, 503 or 504 switch the
+  address; 401, 403, 404, 429 and 500 do not. A running stream is not moved,
+  so start a new title after the connection loss.
 - **Cover and title of the restored song are missing after a restart** — the
   album cover is looked up as soon as the Jellyfin server answers. A server
   that is unreachable while the box boots delays that by up to a minute per

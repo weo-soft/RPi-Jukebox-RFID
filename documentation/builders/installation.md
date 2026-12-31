@@ -67,7 +67,8 @@ Nothing is installed before you confirm the summary.
 The summary shows all answers. Select a line to change it or **Install** to
 start. The installation then runs on its own. Only the RFID reader asks for
 its pins or ports at the end, and Enter keeps the defaults. When Jellyfin is
-selected, the installer asks for the server and login after the installation.
+selected, the installer asks for the server address, an optional fallback
+server address and the login after the installation.
 
 The answers are saved in `~/INSTALL-<id>.conf`; see
 [Install without questions](#install-without-questions).
@@ -364,6 +365,7 @@ Every option below is a plain shell variable. Values set via the answer file or 
 | `ENABLE_USB_STORAGE` | `true` | yes | Install and enable the USB storage service |
 | `ENABLE_JELLYFIN` | `false` | yes | Configure the Jellyfin player backend and its secret-backed login |
 | `JELLYFIN_HOST` | – | yes | Jellyfin server URL, e.g. `http://jellyfin.local:8096` |
+| `JELLYFIN_FALLBACK_HOST` | – | no | Optional fallback URL for the same Jellyfin server; an empty value keeps an existing entry |
 | `JELLYFIN_USERNAME` | – | yes | Jellyfin username |
 | `JELLYFIN_PASSWORD` | – | yes | Jellyfin password |
 | `ENABLE_WEBAPP` | `true` | yes | Install the Web App |
@@ -384,9 +386,12 @@ Every option below is a plain shell variable. Values set via the answer file or 
 
 The Spotify and Jellyfin options supply the values that the interactive
 installation asks for. Jellyfin needs the server URL plus a username and
-password; the login token inherits the library permissions of that user. In
-interactive mode, Jellyfin asks for the server and login after the
-installation.
+password; the login token inherits the library permissions of that user. The
+optional fallback address names a second URL for the same server and is used
+when the preferred address cannot be reached; see the
+[Jellyfin guide](jellyfin.md#server-address-fallback). In interactive mode,
+Jellyfin asks for the server address, the optional fallback address and the
+login after the installation.
 
 The installer prepares the shared runtime directories `shared/cache/covers`,
 `shared/cache/jellyfin`, and `shared/secrets` for the installation user. The
