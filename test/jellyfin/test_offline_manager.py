@@ -10,6 +10,7 @@ from components.jellyfin.offline import (
     TRACK_URI_PREFIX,
     JellyfinOffline,
     OfflineSettings,
+    card_targets,
     parse_content_uri,
 )
 from components.jellyfin.offline_store import (
@@ -621,6 +622,78 @@ def test_auto_sync_cards_is_off_by_default_and_downloads_missing(make_manager):
     manager.set_auto_sync_cards(True)
     run_pending(manager)
     assert manager._store.get_track('track-1')['state'] == 'complete'
+
+
+def test_card_targets_reads_legacy_playback_aliases():
+    cards = {
+        'album-card': {
+            'alias': 'play_album',
+            'args': ['Artist', 'Album', f'{ALBUM_URI_PREFIX}album-1',
+                     'jellyfin']},
+        'duplicate': {
+            'alias': 'play_album',
+            'args': ['Artist', 'Album', f'{ALBUM_URI_PREFIX}album-1',
+                     'jellyfin']},
+        'track-card': {
+            'alias': 'play_single',
+            'args': [f'{TRACK_URI_PREFIX}track-1', 'jellyfin']},
+        'provider-card': {
+            'provider': 'jellyfin',
+            'value': f'{ALBUM_URI_PREFIX}album-2'},
+        'inferred': {
+            'alias': 'play_album',
+            'args': ['Artist', 'Album', f'{ALBUM_URI_PREFIX}album-3']},
+        'local-album': {
+            'alias': 'play_album',
+            'args': ['Artist', 'Album', None, 'mpd']},
+        'local-track': {
+            'alias': 'play_single',
+            'args': ['/music/file.mp3', 'mpd']},
+        'mpd-provider': {
+            'provider': 'mpd',
+            'value': 'folder'},
+        'legacy-command': {
+            'alias': 'play_card',
+            'args': ['legacy']},
+    }
+
+    assert card_targets(cards) == [
+        f'{ALBUM_URI_PREFIX}album-1',
+        f'{TRACK_URI_PREFIX}track-1',
+        f'{ALBUM_URI_PREFIX}album-2',
+        f'{ALBUM_URI_PREFIX}album-3',
+    ]
+
+
+def test_card_targets_warn_about_invalid_jellyfin_alias(caplog):
+    cards = {
+        'card-1': {
+            'alias': 'play_album',
+            'args': ['Artist', 'Album', 'invalid', 'jellyfin']},
+        'card-2': {
+            'alias': 'play_album',
+            'args': ['Artist', 'Album', f'{ALBUM_URI_PREFIX}album-1',
+                     'jellyfin']},
+    }
+
+    assert card_targets(cards) == [f'{ALBUM_URI_PREFIX}album-1']
+    assert "Ignoring invalid Jellyfin card target 'invalid'" in caplog.text
+
+
+def test_auto_sync_cards_reads_legacy_play_album_cards(make_manager):
+    cards = {
+        'card-1': {
+            'alias': 'play_album',
+            'args': ['Artist', 'Album', f'{ALBUM_URI_PREFIX}album-1',
+                     'jellyfin']},
+    }
+    manager, api = make_manager(card_loader=lambda: cards)
+    api.add_album(_album(), [_track('track-1')])
+
+    manager.set_auto_sync_cards(True)
+    run_pending(manager)
+
+    assert manager.get_status()['track_states']['complete'] == 1
 
 
 def test_manual_cards_include_stale_targets(make_manager):

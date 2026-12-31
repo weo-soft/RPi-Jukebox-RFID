@@ -160,6 +160,43 @@ def parse_content_uri(uri):
     return kind, item_id
 
 
+def _card_target(entry):
+    """Return ``(is_jellyfin, content_uri)`` for a playback card entry.
+
+    Cards registered by the Web App use the playback aliases ``play_album``
+    and ``play_single`` with the provider and content URI as positional
+    arguments. Cards may also carry an explicit ``provider``/``value`` pair.
+    """
+    if not isinstance(entry, dict):
+        return False, None
+    if 'provider' in entry:
+        return entry.get('provider') == 'jellyfin', entry.get('value')
+    alias = entry.get('alias')
+    if alias not in ('play_album', 'play_single'):
+        return False, None
+    args = entry.get('args')
+    kwargs = entry.get('kwargs')
+    if isinstance(args, (list, tuple)):
+        if alias == 'play_album':
+            content_uri = args[2] if len(args) > 2 else None
+            provider = args[3] if len(args) > 3 else None
+        else:
+            content_uri = args[0] if args else None
+            provider = args[1] if len(args) > 1 else None
+    elif isinstance(kwargs, dict):
+        content_uri = kwargs.get(
+            'content_uri' if alias == 'play_album' else 'song_url')
+        provider = kwargs.get('provider')
+    else:
+        return False, None
+    if provider:
+        return provider == 'jellyfin', content_uri
+    if isinstance(content_uri, str) and content_uri.startswith(
+            (ALBUM_URI_PREFIX, TRACK_URI_PREFIX)):
+        return True, content_uri
+    return False, None
+
+
 def card_targets(entries):
     """Return the deduplicated Jellyfin content URIs of the card database."""
     targets = []
@@ -167,9 +204,9 @@ def card_targets(entries):
     for card_id, entry in (entries or {}).items():
         if not isinstance(entry, dict):
             continue
-        if entry.get('provider') != 'jellyfin':
+        is_jellyfin, value = _card_target(entry)
+        if not is_jellyfin:
             continue
-        value = entry.get('value')
         kind, item_id = parse_content_uri(value)
         if kind is None:
             logger.warning(
