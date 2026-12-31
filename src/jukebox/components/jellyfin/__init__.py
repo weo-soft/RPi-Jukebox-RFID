@@ -213,23 +213,6 @@ def configure_jellyfin(player_ctrl, *, plugin_module_name=None,
         token_store=token_store,
         device_id=_resolve_device_id(token_store, configured_device_id))
 
-    try:
-        stream_proxy = JellyfinStreamProxy(
-            api,
-            bind_address=(
-                stream_proxy_bind or DEFAULT_STREAM_PROXY_BIND_ADDRESS),
-            port=stream_proxy_port,
-            public_url=(
-                stream_proxy_public_url or DEFAULT_STREAM_PROXY_PUBLIC_URL),
-        )
-        stream_proxy.start()
-    except Exception as error:
-        logger.error(
-            "Could not start the Jellyfin stream proxy: %s", error)
-        api.close()
-        return None
-
-    backend = None
     offline_manager = None
     try:
         offline_settings = OfflineSettings(
@@ -248,6 +231,32 @@ def configure_jellyfin(player_ctrl, *, plugin_module_name=None,
             cover_max_size=cover_max_size,
             start_workers=False,
         )
+    except Exception as error:
+        logger.error(
+            "Could not start the Jellyfin offline service: %s", error)
+        api.close()
+        return None
+
+    try:
+        stream_proxy = JellyfinStreamProxy(
+            api,
+            bind_address=(
+                stream_proxy_bind or DEFAULT_STREAM_PROXY_BIND_ADDRESS),
+            port=stream_proxy_port,
+            public_url=(
+                stream_proxy_public_url or DEFAULT_STREAM_PROXY_PUBLIC_URL),
+            offline=offline_manager,
+        )
+        stream_proxy.start()
+    except Exception as error:
+        logger.error(
+            "Could not start the Jellyfin stream proxy: %s", error)
+        offline_manager.stop()
+        api.close()
+        return None
+
+    backend = None
+    try:
         backend = JellyfinBackend(
             api, player_ctrl._get_backend('mpd'), cache_ttl,
             catalog_store=JellyfinCatalogStore(catalog_cache_file),
@@ -261,8 +270,7 @@ def configure_jellyfin(player_ctrl, *, plugin_module_name=None,
         logger.error("Could not start the Jellyfin backend: %s", error)
         if backend is not None:
             backend.exit()
-        elif offline_manager is not None:
-            offline_manager.stop()
+        offline_manager.stop()
         stream_proxy.stop()
         api.close()
         return None

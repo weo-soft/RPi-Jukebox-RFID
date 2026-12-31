@@ -1,3 +1,4 @@
+import shutil
 import time
 from collections import namedtuple
 
@@ -327,6 +328,20 @@ def test_missing_mount_makes_storage_unavailable_and_preserves_data(
     manager._refresh_storage(force=True)
     assert manager.get_status()['storage_available'] is True
     assert manager.local_file('track-1')[0].read_bytes() == b'offline-audio'
+
+
+def test_dispatcher_handles_a_disappearing_usb_store(make_manager, tmp_path):
+    manager, _usb, _cover, _persisted = make_manager(
+        mounts=[mount(tmp_path)], seed=True)
+    manager.change_storage_target(f'usb:{UUID}', 'migrate')
+    run_pending(manager)
+
+    shutil.rmtree(tmp_path / 'media' / UUID)
+    manager._tick()
+
+    status = manager.get_status()
+    assert status['storage_available'] is False
+    assert manager.local_file('track-1') is None
 
 
 def test_migration_cancel_removes_partial_destination(make_manager, tmp_path):

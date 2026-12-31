@@ -13,6 +13,7 @@ import os
 import queue
 import re
 import shutil
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -1329,12 +1330,22 @@ class JellyfinOffline:
             self._wake.clear()
 
     def _tick(self):
-        self._dispatch_preparations()
-        self._dispatch_special()
-        self._dispatch_requests()
-        self._dispatch_tracks()
-        self._run_card_debounce()
-        self._publish_status()
+        try:
+            self._dispatch_preparations()
+            self._dispatch_special()
+            self._dispatch_requests()
+            self._dispatch_tracks()
+            self._run_card_debounce()
+            self._publish_status()
+        except sqlite3.OperationalError:
+            # A removable target can disappear before the USB status event
+            # reaches the manager. Re-check the target instead of reporting
+            # the missing index as a dispatcher failure.
+            _root, error = self._resolve_target_root(
+                self._settings.target, prepare=False)
+            if error is None:
+                raise
+            self._refresh_storage(force=True)
 
     def _dispatch_preparations(self):
         store = self._store

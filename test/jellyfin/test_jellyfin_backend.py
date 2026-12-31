@@ -2453,6 +2453,29 @@ def test_configure_jellyfin_starts_and_stops_the_stream_proxy(
     assert proxy.stopped is True
 
 
+def test_configure_jellyfin_passes_the_offline_service_to_the_stream_proxy(
+        tmp_path, monkeypatch):
+    class RecordingStreamProxy(FakeStreamProxy):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.offline = kwargs.get('offline')
+
+    monkeypatch.setattr(
+        'jukebox.multitimer.GenericEndlessTimerClass', FakeTimer)
+    monkeypatch.setattr(
+        'components.jellyfin.JellyfinStreamProxy', RecordingStreamProxy)
+    monkeypatch.setattr(
+        'components.jellyfin.JellyfinApiClient',
+        Mock(return_value=make_identified_api()))
+    enable_jellyfin(tmp_path)
+
+    backend = configure_jellyfin(make_player_ctrl())
+
+    assert backend._stream_proxy.offline is backend.offline_manager
+    wait_for_fetch_finished(backend)
+    backend.exit()
+
+
 def test_backend_exposes_its_stream_proxy():
     proxy = object()
     backend = make_backend(stream_proxy=proxy)
