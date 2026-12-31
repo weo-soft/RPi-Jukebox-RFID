@@ -1780,6 +1780,10 @@ class JellyfinOffline:
             raise _Cancelled()
         if self._request_cancelled(request_id, event):
             raise _Cancelled()
+        existing = store.get_track(track_id)
+        if (existing is not None and existing['state'] == 'complete'
+                and self._playable_file(store, track_id)):
+            return
         item = self._fresh_item(track_id)
         if not item:
             raise PermanentDownloadError(
@@ -1787,7 +1791,7 @@ class JellyfinOffline:
         if item.get('CanDownload') is False:
             raise PermanentDownloadError(
                 'Download is not allowed for this track')
-        existing = store.get_track(track_id) or {}
+        existing = existing or {}
         old_fingerprint = existing.get('fingerprint') or ''
         fingerprint = track_fingerprint(item)
         expected = media_source_size(item)
