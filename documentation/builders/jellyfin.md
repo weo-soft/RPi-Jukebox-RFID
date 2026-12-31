@@ -187,14 +187,16 @@ album multi-selection offers the same actions for several albums.
 
 ### After a restart
 
-MPD restores its queue when it starts, so a Jellyfin album keeps playing
-after a reboot or a `systemctl restart jukebox-daemon`. The Jellyfin backend
-claims that playback within a few seconds: the Start view then shows the
-track metadata and the album cover from the local cover cache, as before the
-restart. Covers that were downloaded once are reused and are not fetched
-again; only a cover that is still missing is downloaded. The album catalog is
-persisted in `shared/cache/jellyfin/catalog.sqlite` and covers live in the
-shared cache under `shared/cache/covers`; both are regenerable.
+MPD restores its queue when it starts. A Jellyfin album that was still playing
+when the box was shut down keeps playing after a reboot or a
+`systemctl restart jukebox-daemon`; an album that had already finished is not
+started again. The Jellyfin backend claims the restored queue within a few
+seconds: the Start view then shows the track metadata and the album cover from
+the local cover cache, as before the restart. Covers that were downloaded once
+are reused and are not fetched again; only a cover that is still missing is
+downloaded. The album catalog is persisted in
+`shared/cache/jellyfin/catalog.sqlite` and covers live in the shared cache
+under `shared/cache/covers`; both are regenerable.
 
 ### Stream start retries
 
@@ -206,6 +208,8 @@ MPD reports `play` is stopped and restarted in the same way. A normal end of
 the queue, pause, an explicit stop, a backend switch or an explicit transport
 command does not start a retry. After the last failed retry the title stays
 stopped and the log names the item id and provider without the stream URL.
+A finished queue also records that playback is stopped, so a later restart
+does not start it again.
 
 ### RFID cards
 

@@ -39,6 +39,9 @@ like a selection does, but it does not stop the previous backend: the running
 playback is taken over, not replaced. The check belongs in the background,
 because at start-up neither the audio transport nor a remote server is
 guaranteed to answer yet.
+MPD also restores a queue whose playback had already finished. A backend must
+therefore keep its own playback intent and start a restored entry only when
+that intent says the playback was still active.
 
 ## Playback Contract
 
