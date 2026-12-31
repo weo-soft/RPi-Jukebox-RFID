@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -182,4 +183,4 @@ const JellyfinOfflineLibraryActions = ({
   );
 };
 
-export default JellyfinOfflineLibraryActions;
+export default memo(JellyfinOfflineLibraryActions);

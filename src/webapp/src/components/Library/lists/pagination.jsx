@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -67,4 +68,4 @@ const LibraryPagination = ({
   );
 };
 
-export default LibraryPagination;
+export default memo(LibraryPagination);

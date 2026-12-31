@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import {
   useLocation,
   useNavigate,
@@ -148,15 +148,15 @@ const Albums = ({
     if (page > pageCount) setPage(pageCount);
   }, [page, pageCount]);
 
-  const changePageSize = (size) => {
+  const changePageSize = useCallback((size) => {
     writeLibraryPageSize(size);
     setLocalPageSize(size);
     setPage(1);
-  };
+  }, []);
 
-  const reload = () => setReloadNumber((value) => value + 1);
+  const reload = useCallback(() => setReloadNumber((value) => value + 1), []);
 
-  const addItem = async (link) => {
+  const addItem = useCallback(async (link) => {
     const { item } = await addSpotifyLibraryItem(link);
     setAddDialogOpen(false);
     const targetView = SPOTIFY_VIEWS[item.content_type] || 'albums';
@@ -166,14 +166,14 @@ const Albums = ({
     else {
       navigate(`/library/${provider}/${targetView}${urlSearch}`);
     }
-  };
+  }, [navigate, provider, reload, urlSearch, view]);
 
-  const cancelSelection = () => {
+  const cancelSelection = useCallback(() => {
     setIsManagementSelecting(false);
     setSelectedUris(new Set());
-  };
+  }, []);
 
-  const toggleSelected = (item) => {
+  const toggleSelected = useCallback((item) => {
     setSelectedUris((uris) => {
       const nextUris = new Set(uris);
       if (nextUris.has(item.content_uri)) {
@@ -184,20 +184,20 @@ const Albums = ({
       }
       return nextUris;
     });
-  };
+  }, []);
 
-  const selectedItems = albums.filter(
+  const selectedItems = useMemo(() => albums.filter(
     ({ content_uri: contentUri }) => selectedUris.has(contentUri),
-  );
+  ), [albums, selectedUris]);
 
-  const removeItems = async (items) => {
+  const removeItems = useCallback(async (items) => {
     await removeSpotifyLibraryItems(items.map(({ content_uri }) => content_uri));
     setDeleteItems([]);
     cancelSelection();
     reload();
-  };
+  }, [cancelSelection, reload]);
 
-  const runOfflineAction = async (command, payload) => {
+  const runOfflineAction = useCallback(async (command, payload) => {
     setActionError(null);
     const { error: requestError } = await request(command, payload);
     if (requestError) {
@@ -207,20 +207,31 @@ const Albums = ({
       return;
     }
     reload();
-  };
+  }, [reload]);
 
-  const downloadItem = (contentUri) => runOfflineAction(
-    'downloadJellyfinItems', { content_uris: [contentUri] });
-  const removeItem = (contentUri) => runOfflineAction(
-    'removeJellyfinItems', { content_uris: [contentUri] });
-  const downloadSelected = () => runOfflineAction(
+  const downloadItem = useCallback((contentUri) => runOfflineAction(
+    'downloadJellyfinItems', { content_uris: [contentUri] }),
+  [runOfflineAction]);
+  const removeItem = useCallback((contentUri) => runOfflineAction(
+    'removeJellyfinItems', { content_uris: [contentUri] }),
+  [runOfflineAction]);
+  const downloadSelected = useCallback(() => runOfflineAction(
     'downloadJellyfinItems', {
       content_uris: selectedItems.map(({ content_uri: uri }) => uri),
-    });
-  const removeSelected = () => runOfflineAction(
+    }), [runOfflineAction, selectedItems]);
+  const removeSelected = useCallback(() => runOfflineAction(
     'removeJellyfinItems', {
       content_uris: selectedItems.map(({ content_uri: uri }) => uri),
-    });
+    }), [runOfflineAction, selectedItems]);
+
+  const startSelection = useCallback(
+    () => setIsManagementSelecting(true), []);
+  const openAddDialog = useCallback(() => setAddDialogOpen(true), []);
+  const closeAddDialog = useCallback(() => setAddDialogOpen(false), []);
+  const selectForDeletion = useCallback(
+    () => setDeleteItems(selectedItems), [selectedItems]);
+  const closeDeleteDialog = useCallback(() => setDeleteItems([]), []);
+  const clearActionError = useCallback(() => setActionError(null), []);
 
   const showManagement = (
     provider === 'spotify' &&
@@ -237,10 +248,10 @@ const Albums = ({
       {showManagement &&
         <SpotifyLibraryActions
           isSelecting={isManagementSelecting}
-          onAdd={() => setAddDialogOpen(true)}
+          onAdd={openAddDialog}
           onCancelSelection={cancelSelection}
-          onDeleteSelected={() => setDeleteItems(selectedItems)}
-          onStartSelection={() => setIsManagementSelecting(true)}
+          onDeleteSelected={selectForDeletion}
+          onStartSelection={startSelection}
           selectedCount={selectedUris.size}
         />
       }
@@ -251,12 +262,12 @@ const Albums = ({
           onCancelSelection={cancelSelection}
           onDownloadSelected={downloadSelected}
           onRemoveSelected={removeSelected}
-          onStartSelection={() => setIsManagementSelecting(true)}
+          onStartSelection={startSelection}
           selectedCount={selectedUris.size}
         />
       }
       {actionError &&
-        <Alert onClose={() => setActionError(null)} severity="error" sx={{ marginBottom: 1 }}>
+        <Alert onClose={clearActionError} severity="error" sx={{ marginBottom: 1 }}>
           {actionError}
         </Alert>
       }
@@ -293,12 +304,12 @@ const Albums = ({
       }
       <AddSpotifyItemDialog
         onAdd={addItem}
-        onClose={() => setAddDialogOpen(false)}
+        onClose={closeAddDialog}
         open={addDialogOpen}
       />
       <DeleteSpotifyItemsDialog
         items={deleteItems}
-        onClose={() => setDeleteItems([])}
+        onClose={closeDeleteDialog}
         onDelete={removeItems}
         open={deleteItems.length > 0}
       />

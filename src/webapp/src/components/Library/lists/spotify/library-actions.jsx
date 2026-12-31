@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -87,4 +88,4 @@ const SpotifyLibraryActions = ({
   );
 };
 
-export default SpotifyLibraryActions;
+export default memo(SpotifyLibraryActions);

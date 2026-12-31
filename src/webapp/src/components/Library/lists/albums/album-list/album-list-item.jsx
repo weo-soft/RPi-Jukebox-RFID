@@ -1,4 +1,4 @@
-import { forwardRef, useContext } from 'react';
+import { forwardRef, memo, useContext } from 'react';
 import {
   Link,
   useLocation,
@@ -210,4 +210,4 @@ const AlbumListItem = ({
   );
 }
 
-export default AlbumListItem;
+export default memo(AlbumListItem);
