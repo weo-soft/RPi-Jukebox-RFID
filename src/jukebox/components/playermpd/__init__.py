@@ -4,6 +4,7 @@ import jukebox.plugs as plugs
 
 from components.player import play_card_callbacks
 from components.player.backends.mpd import MpdLock, PlayerMPD
+from components.player.history import stop_playback_history
 from components.player.mpd_plugin import initialize_mpd_player
 from components.player.spotify_plugin import configure_spotify
 from components.jellyfin.stream_proxy import start_legacy_queue_cleanup
@@ -28,6 +29,7 @@ def initialize():
 
 @plugs.atexit
 def atexit(**ignored_kwargs):
+    stop_playback_history()
     return player_ctrl.exit()
 
 

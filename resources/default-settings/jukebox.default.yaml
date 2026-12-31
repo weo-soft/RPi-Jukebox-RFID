@@ -15,6 +15,16 @@ cover_cache:
   workers: 2
   # Seconds to wait before retrying a cover whose fetch failed.
   negative_ttl_seconds: 60
+history:
+  # SQLite store for playback history, usage counters and resume positions.
+  enabled: true
+  path: ../../shared/settings/playback_history.sqlite
+  # Maximum number of play sessions kept; 0 disables the row limit.
+  max_entries: 5000
+  # Play sessions older than this many days are removed; 0 keeps them.
+  retention_days: 365
+  # Seconds between progress writes while a track is playing.
+  progress_interval_seconds: 15
 modules:
   named:
     # Do not change the order!

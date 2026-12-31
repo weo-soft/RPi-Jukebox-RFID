@@ -9,6 +9,7 @@ import misc
 
 from .backends.mpd import PlayerMPD
 from .coordinator import PlayerCoordinator
+from .history import start_playback_history
 
 
 logger = logging.getLogger('jb.player')
@@ -47,6 +48,7 @@ def initialize_mpd_player(plugin_module_name: str) -> PlayerCoordinator:
         name='ctrl',
         package=plugs.loaded_as(plugin_module_name),
     )
+    start_playback_history(plugin_module_name)
 
     if cfg.setndefault('playermpd', 'library', 'update_on_startup', value=True):
         player_ctrl.update()

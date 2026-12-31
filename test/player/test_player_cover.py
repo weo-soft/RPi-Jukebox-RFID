@@ -250,6 +250,9 @@ def test_initialize_mpd_player_wires_one_cover_cache(
     monkeypatch.setattr(mpd_plugin, 'PlayerMPD', FakePlayerMPD)
     monkeypatch.setattr(mpd_plugin.plugs, 'register', Mock())
     monkeypatch.setattr(mpd_plugin.plugs, 'loaded_as', lambda name: 'player')
+    start_history = Mock()
+    monkeypatch.setattr(
+        mpd_plugin, 'start_playback_history', start_history)
 
     coordinator = mpd_plugin.initialize_mpd_player('components.player')
     try:
@@ -259,6 +262,7 @@ def test_initialize_mpd_player_wires_one_cover_cache(
         assert coordinator._get_backend('mpd').cover_cache is cache
         assert cache.path.samefile(jukebox_config.getn(
             'cover_cache', 'path'))
+        start_history.assert_called_once_with('components.player')
     finally:
         coordinator.exit()
         set_cover_cache(None)
@@ -281,6 +285,8 @@ def test_initialize_mpd_player_continues_without_a_cover_cache(
     monkeypatch.setattr(mpd_plugin, 'PlayerMPD', FakePlayerMPD)
     monkeypatch.setattr(mpd_plugin.plugs, 'register', Mock())
     monkeypatch.setattr(mpd_plugin.plugs, 'loaded_as', lambda name: 'player')
+    monkeypatch.setattr(
+        mpd_plugin, 'start_playback_history', Mock())
     monkeypatch.setattr(
         mpd_plugin, 'CoverCache', Mock(side_effect=OSError('no storage')))
 

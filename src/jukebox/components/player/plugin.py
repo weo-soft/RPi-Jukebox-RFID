@@ -2,6 +2,7 @@
 
 import jukebox.plugs as plugs
 
+from .history import stop_playback_history
 from .mpd_plugin import initialize_mpd_player
 from .spotify_plugin import configure_spotify
 from .usb_storage import configure_usb_storage
@@ -39,6 +40,7 @@ def initialize():
 
 @plugs.atexit
 def atexit(**ignored_kwargs):
+    stop_playback_history()
     if usb_storage is not None:
         usb_storage.stop()
     return player_ctrl.exit()

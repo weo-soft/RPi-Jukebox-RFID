@@ -11,6 +11,7 @@
 * [Jukebox Apps](./coreapps.md)
 * [Web App](./webapp.md)
 * [Player Backends](./player-backends.md)
+* [Playback History](./playback-history.md)
 * [Battery Sources](./battery-sources.md)
 * [Display Plugin](./display.md)
 * [RFID Readers](./rfid/README.md)
