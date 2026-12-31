@@ -81,11 +81,14 @@ performs the following changes:
   App appears
 * `keyboard-setup`, `triggerhappy`, `raspi-config` and the `apt-daily` timers
   are disabled
-* cloud-init is disabled; it provisions cloud images and delays
-  `sysinit.target` on a finished Jukebox
+* cloud-init, including `cloud-init-main`, is disabled; it provisions cloud
+  images and can delay `sysinit.target` on a finished Jukebox
 * `NetworkManager-wait-online.service` is disabled, and nginx is removed from
   the `network-online.target` ordering. Both serve the Web App, which binds a
   local port and does not need a configured network
+* user linger is enabled for the installation user, so the core and MPD user
+  services do not depend on a login session. This is a robustness measure and
+  does not shorten the boot itself
 * Bluetooth can be disabled through the installation options
 
 On a Raspberry Pi 4 with a 16 GB SD card this reduced the system part from

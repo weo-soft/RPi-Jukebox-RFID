@@ -13,6 +13,7 @@ OPTIMIZE_NGINX_OVERRIDE_FILE="${OPTIMIZE_NGINX_OVERRIDE_DIR}/override.conf"
 # boot, but cloud-init-main still runs and delays sysinit.target.
 OPTIMIZE_CLOUD_INIT_SERVICES=(
   cloud-init
+  cloud-init-main
   cloud-init-local
   cloud-init-network
   cloud-config
@@ -51,7 +52,18 @@ _optimize_disable_irrelevant_services() {
 }
 
 _optimize_has_system_unit() {
-  systemctl cat "$1" >/dev/null 2>&1
+    systemctl cat "$1" >/dev/null 2>&1
+}
+
+_optimize_enable_user_linger() {
+    if ! command -v loginctl >/dev/null 2>&1; then
+        log "  Skip user linger. loginctl is not available."
+        return
+    fi
+    # The core and MPD are user services. Linger keeps their user manager
+    # available without a login session; it does not shorten the boot itself.
+    log "  Enable user linger for '${CURRENT_USER}'"
+    sudo loginctl enable-linger "${CURRENT_USER}"
 }
 
 _optimize_nginx_network_ordering() {
@@ -203,6 +215,9 @@ _optimize_check() {
         verify_optional_service_enablement "${service}.service" disabled
     done
     verify_optional_service_enablement NetworkManager-wait-online.service disabled
+    if command -v loginctl >/dev/null 2>&1; then
+        verify_files_exists "/var/lib/systemd/linger/${CURRENT_USER}"
+    fi
 
     if _optimize_has_system_unit nginx.service; then
         verify_files_exists "${OPTIMIZE_NGINX_OVERRIDE_FILE}"
@@ -253,6 +268,7 @@ _optimize_check() {
 
 _run_optimize_boot_time() {
     _optimize_disable_irrelevant_services
+    _optimize_enable_user_linger
     _optimize_nginx_network_ordering
     _optimize_handle_boot_screen
     _optimize_handle_boot_logs
