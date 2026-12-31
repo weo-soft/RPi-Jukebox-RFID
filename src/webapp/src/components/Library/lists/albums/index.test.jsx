@@ -11,6 +11,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
 import AppSettingsContext from '../../../../context/appsettings/context';
+import PubSubContext from '../../../../context/pubsub/context';
 import request from '../../../../utils/request';
 import Albums from './index';
 
@@ -43,19 +44,25 @@ const jellyfinAlbums = [
   },
 ];
 
-const renderAlbums = (props = {}) => render(
+const albumsView = (props = {}, published = {}) => (
   <MemoryRouter>
     <AppSettingsContext.Provider value={{ settings: { show_covers: true } }}>
-      <Albums
-        contentTypes={['album']}
-        isSelecting={false}
-        musicFilter=""
-        provider="jellyfin"
-        view="albums"
-        {...props}
-      />
+      <PubSubContext.Provider value={{ state: published }}>
+        <Albums
+          contentTypes={['album']}
+          isSelecting={false}
+          musicFilter=""
+          provider="jellyfin"
+          view="albums"
+          {...props}
+        />
+      </PubSubContext.Provider>
     </AppSettingsContext.Provider>
-  </MemoryRouter>,
+  </MemoryRouter>
+);
+
+const renderAlbums = (props = {}, published = {}) => render(
+  albumsView(props, published),
 );
 
 describe('Jellyfin album library view', () => {
@@ -114,6 +121,42 @@ describe('Jellyfin album library view', () => {
 
     expect(await screen.findByText('library.loading-error')).toBeInTheDocument();
     expect(screen.queryByText('Album One')).not.toBeInTheDocument();
+  });
+
+  test('reloads the catalog only when offline availability changes', async () => {
+    const offline = {
+      storage_available: true,
+      storage_target: 'usb:stick',
+      identity_ok: true,
+      can_download: true,
+      track_states: { complete: 1 },
+      used_bytes: 100,
+      free_bytes: 1000,
+    };
+    const view = renderAlbums({}, { 'jellyfin.offline': offline });
+    await screen.findByText('Album One');
+    const libraryCalls = () => request.mock.calls
+      .filter(([command]) => command === 'libraryItems');
+    const initial = libraryCalls().length;
+
+    view.rerender(albumsView({}, {
+      'jellyfin.offline': {
+        ...offline,
+        used_bytes: 200,
+        free_bytes: 900,
+      },
+    }));
+    expect(libraryCalls()).toHaveLength(initial);
+
+    view.rerender(albumsView({}, {
+      'jellyfin.offline': {
+        ...offline,
+        track_states: { complete: 2 },
+      },
+    }));
+    await waitFor(() => {
+      expect(libraryCalls()).toHaveLength(initial + 1);
+    });
   });
 });
 

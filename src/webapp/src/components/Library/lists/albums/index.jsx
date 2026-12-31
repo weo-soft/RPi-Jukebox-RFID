@@ -33,6 +33,7 @@ import {
   resolveLibraryPageSize,
   writeLibraryPageSize,
 } from '../page-size';
+import useOfflineStatusVersion from '../../../../hooks/useOfflineStatusVersion';
 
 const SPOTIFY_VIEWS = {
   album: 'albums',
@@ -53,6 +54,7 @@ const Albums = ({
   const { settings } = useContext(AppSettingsContext);
   const { state: published } = useContext(PubSubContext);
   const offlineStatus = published?.['jellyfin.offline'];
+  const offlineVersion = useOfflineStatusVersion(offlineStatus);
 
   const [albums, setAlbums] = useState([]);
   const [actionError, setActionError] = useState(null);
@@ -91,7 +93,7 @@ const Albums = ({
     return () => {
       isCurrent = false;
     };
-  }, [contentTypesKey, provider, reloadNumber]);
+  }, [contentTypesKey, offlineVersion, provider, reloadNumber]);
 
   useEffect(() => {
     let isCurrent = true;
@@ -153,10 +155,6 @@ const Albums = ({
   };
 
   const reload = () => setReloadNumber((value) => value + 1);
-
-  useEffect(() => {
-    if (offlineStatus) reload();
-  }, [offlineStatus]);
 
   const addItem = async (link) => {
     const { item } = await addSpotifyLibraryItem(link);

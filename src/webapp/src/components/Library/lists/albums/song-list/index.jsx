@@ -19,6 +19,7 @@ import SongListControls from './song-list-controls';
 import SongListItem from './song-list-item';
 
 import { LIBRARY_LIST_SX } from '../../list-layout';
+import useOfflineStatusVersion from '../../../../../hooks/useOfflineStatusVersion';
 
 const SongList = ({
   isSelecting,
@@ -34,16 +35,10 @@ const SongList = ({
   const contentUri = searchParams.get('content_uri') || undefined;
   const { state: published } = useContext(PubSubContext);
   const offlineStatus = published?.['jellyfin.offline'];
+  const offlineVersion = useOfflineStatusVersion(offlineStatus);
   const [songs, setSongs] = useState([]);
   const [error, setError] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [reloadNumber, setReloadNumber] = useState(0);
-
-  useEffect(() => {
-    if (offlineStatus) {
-      setReloadNumber((value) => value + 1);
-    }
-  }, [offlineStatus]);
 
   useEffect(() => {
     const getSongList = async () => {
@@ -66,7 +61,7 @@ const SongList = ({
     }
 
     getSongList();
-  }, [album, artist, contentUri, provider, reloadNumber]);
+  }, [album, artist, contentUri, offlineVersion, provider]);
 
   return (
     <Grid container id="song-list" size={12}>

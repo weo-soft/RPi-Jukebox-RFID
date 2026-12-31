@@ -6,11 +6,12 @@ import {
   test,
   vi,
 } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 import request from '../../../../../utils/request';
+import PubSubContext from '../../../../../context/pubsub/context';
 import SongList from './index';
 import SongListControls from './song-list-controls';
 import SongListItem from './song-list-item';
@@ -41,20 +42,24 @@ const jellyfinSongs = [
   },
 ];
 
-const renderSongList = () => render(
+const songListView = (published = {}) => (
   <MemoryRouter
     initialEntries={[
       '/library/jellyfin/albums/Artist%20One/Album%20One?content_uri=service%3Ajellyfin%3Aalbum%3Aalbum-1',
     ]}
   >
-    <Routes>
-      <Route
-        path="/library/:provider/:view/:artist/:album"
-        element={<SongList isSelecting={false} registerMusicToCard={vi.fn()} />}
-      />
-    </Routes>
-  </MemoryRouter>,
+    <PubSubContext.Provider value={{ state: published }}>
+      <Routes>
+        <Route
+          path="/library/:provider/:view/:artist/:album"
+          element={<SongList isSelecting={false} registerMusicToCard={vi.fn()} />}
+        />
+      </Routes>
+    </PubSubContext.Provider>
+  </MemoryRouter>
 );
+
+const renderSongList = (published = {}) => render(songListView(published));
 
 describe('Jellyfin song list', () => {
   beforeEach(() => {
@@ -75,6 +80,43 @@ describe('Jellyfin song list', () => {
       albumartist: 'Artist One',
       content_uri: 'service:jellyfin:album:album-1',
       provider: 'jellyfin',
+    });
+  });
+
+  test('reloads the song list only when offline availability changes', async () => {
+    request.mockResolvedValue({ result: jellyfinSongs, error: null });
+    const offline = {
+      storage_available: true,
+      storage_target: 'usb:stick',
+      identity_ok: true,
+      can_download: true,
+      track_states: { complete: 1 },
+      used_bytes: 100,
+      free_bytes: 1000,
+    };
+    const view = renderSongList({ 'jellyfin.offline': offline });
+    await screen.findByText('Track One');
+    const songCalls = () => request.mock.calls
+      .filter(([command]) => command === 'songList');
+    const initial = songCalls().length;
+
+    view.rerender(songListView({
+      'jellyfin.offline': {
+        ...offline,
+        used_bytes: 200,
+        free_bytes: 900,
+      },
+    }));
+    expect(songCalls()).toHaveLength(initial);
+
+    view.rerender(songListView({
+      'jellyfin.offline': {
+        ...offline,
+        track_states: { complete: 2 },
+      },
+    }));
+    await waitFor(() => {
+      expect(songCalls()).toHaveLength(initial + 1);
     });
   });
 
