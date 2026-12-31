@@ -398,6 +398,26 @@ def test_requests_and_items(tmp_path):
     assert store.get_request_items(request_id) == []
 
 
+def test_request_items_can_be_completed_in_bulk(tmp_path):
+    store = OfflineStore(tmp_path / 'offline', host=HOST, user_id=USER_ID)
+    store.upsert_track('track-1', 'album-1', _track('track-1'))
+    store.upsert_track('track-2', 'album-1', _track('track-2'))
+    name, _path = _create_final_file(store, 'track-1', b'x' * 100)
+    store.mark_track_complete('track-1', name, 'audio/mpeg', 100)
+    request_id = store.create_request(
+        'cards', state='queued', total_items=2)
+    store.add_request_item(request_id, 'track-1', 'queued')
+    store.add_request_item(request_id, 'track-2', 'queued')
+
+    candidates = store.queued_complete_track_files(request_id)
+    assert candidates == [{'track_id': 'track-1', 'file_name': name}]
+    assert store.complete_request_items(request_id, ['track-1']) == 1
+    assert store.complete_request_items(request_id, ['track-1']) == 0
+    assert store.request_item_counts(request_id) == {
+        'complete': 1, 'queued': 1}
+    assert store.next_queued_request_item(request_id) == 'track-2'
+
+
 def test_reconciliation_resumes_running_requests(tmp_path):
     root = tmp_path / 'offline'
     store = OfflineStore(root, host=HOST, user_id=USER_ID)

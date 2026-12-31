@@ -352,6 +352,7 @@ class JellyfinOffline:
         self._cards_deadline = None
         self._preparing_requests = set()
         self._special_requests = set()
+        self._reconciled_requests = set()
         self._preparer_futures = set()
         self._download_futures = set()
         self._special_futures = set()
@@ -1450,14 +1451,36 @@ class JellyfinOffline:
         store = self._store
         if store is None:
             return
-        for request in store.list_requests(('queued',)):
+        for request in store.list_requests(('queued', 'running')):
             if request['kind'] not in DOWNLOAD_KINDS:
                 continue
-            items = store.get_request_items(request['id'])
-            if request['total_items'] == 0 and not items:
+            current = request
+            if request['id'] not in self._reconciled_requests:
+                self._reconciled_requests.add(request['id'])
+                if self._complete_ready_request_items(store, request['id']):
+                    self._after_item_finished(request['id'])
+                    current = store.get_request(request['id'])
+                    if (current is None
+                            or current['state'] not in ('queued', 'running')):
+                        continue
+            if current['state'] != 'queued':
+                continue
+            items = store.get_request_items(current['id'])
+            if current['total_items'] == 0 and not items:
                 continue
             store.update_request(
-                request['id'], state='running', started_at=time.time())
+                current['id'], state='running', started_at=time.time())
+
+    def _complete_ready_request_items(self, store, request_id):
+        ready = []
+        for item in store.queued_complete_track_files(request_id):
+            path = store._find_final_file(
+                item['track_id'], item['file_name'])
+            if path is not None and path.is_file():
+                ready.append(item['track_id'])
+        if not ready:
+            return 0
+        return store.complete_request_items(request_id, ready)
 
     def _dispatch_tracks(self):
         store = self._store
@@ -1996,15 +2019,14 @@ class JellyfinOffline:
         request = store.get_request(request_id)
         if request is None:
             return
-        items = store.get_request_items(request_id)
+        counts = store.request_item_counts(request_id)
         done = sum(
-            1 for item in items
-            if item['state'] in ('complete', 'error', 'cancelled'))
+            count for state, count in counts.items()
+            if state in ('complete', 'error', 'cancelled'))
         store.update_request(request_id, done_items=done)
         if request['state'] not in ('queued', 'running'):
             return
-        if any(item['state'] in ('queued', 'downloading')
-               for item in items):
+        if counts.get('queued') or counts.get('downloading'):
             return
         self._finalize_request(request_id)
 

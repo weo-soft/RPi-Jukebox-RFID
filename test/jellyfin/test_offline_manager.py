@@ -480,7 +480,7 @@ def test_can_download_false_rejects_track(make_manager):
     assert api.open_calls == []
 
 
-def test_track_completed_before_dispatch_is_not_downloaded_again(
+def test_request_items_completed_before_dispatch_are_bulk_completed(
         make_manager):
     manager, api = make_manager()
     api.add_track(_track('track-1'))
@@ -494,12 +494,34 @@ def test_track_completed_before_dispatch_is_not_downloaded_again(
         'cards', state='queued', total_items=1)
     store.add_request_item(request_id, 'track-1', 'queued')
 
-    run_pending(manager)
+    manager._dispatch_requests()
 
     request = store.get_request(request_id)
     assert request['state'] == 'complete'
     assert request['done_items'] == 1
+    assert store.get_request_items(request_id)[0]['state'] == 'complete'
     assert api.open_calls == []
+
+
+def test_track_completed_after_dispatch_is_skipped(make_manager):
+    manager, api = make_manager()
+    api.add_track(_track('track-1'))
+    store = manager._store
+    store.upsert_track('track-1', 'album-1', _track('track-1'))
+    request_id = store.create_request(
+        'cards', state='running', total_items=1)
+    store.add_request_item(request_id, 'track-1', 'queued')
+    manager._reconciled_requests.add(request_id)
+    name = store.final_path('track-1', 'audio/mpeg').name
+    path = store.final_path('track-1', 'audio/mpeg')
+    path.write_bytes(b'0123456789')
+    store.mark_track_complete('track-1', name, 'audio/mpeg', 10)
+
+    manager._download_once(
+        request_id, 'track-1', manager._cursor_event(request_id))
+
+    assert api.open_calls == []
+    assert store.get_track('track-1')['state'] == 'complete'
 
 
 def test_cancel_deletes_partial_and_keeps_finished_tracks(make_manager):

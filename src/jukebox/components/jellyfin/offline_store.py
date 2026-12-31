@@ -909,6 +909,49 @@ class OfflineStore:
                     'ORDER BY rowid', (request_id,)).fetchall()
         return [dict(row) for row in rows]
 
+    def request_item_counts(self, request_id):
+        """Return the item counts of a request grouped by state."""
+        with self._lock:
+            with self._db() as connection:
+                rows = connection.execute(
+                    'SELECT state, COUNT(*) AS count FROM request_items '
+                    'WHERE request_id = ? GROUP BY state',
+                    (request_id,)).fetchall()
+        return {row['state']: int(row['count']) for row in rows}
+
+    def queued_complete_track_files(self, request_id):
+        """Return queued items whose track is already marked complete."""
+        with self._lock:
+            with self._db() as connection:
+                rows = connection.execute(
+                    'SELECT request_items.track_id AS track_id, '
+                    'tracks.file_name AS file_name '
+                    'FROM request_items JOIN tracks '
+                    'ON tracks.track_id = request_items.track_id '
+                    'WHERE request_items.request_id = ? '
+                    "AND request_items.state = 'queued' "
+                    "AND tracks.state = 'complete'",
+                    (request_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def complete_request_items(self, request_id, track_ids):
+        """Mark queued request items complete and return the changed count."""
+        ids = [str(track_id) for track_id in track_ids]
+        if not ids:
+            return 0
+        changed = 0
+        with self._lock, self._db() as connection:
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                placeholders = ', '.join('?' for _ in chunk)
+                cursor = connection.execute(
+                    'UPDATE request_items SET state = ?, error = NULL '
+                    'WHERE request_id = ? AND state = ? '
+                    f'AND track_id IN ({placeholders})',
+                    ['complete', request_id, 'queued', *chunk])
+                changed += cursor.rowcount
+        return changed
+
     def next_queued_request_item(self, request_id):
         """Return the track id of the next queued item of a request."""
         with self._lock:
