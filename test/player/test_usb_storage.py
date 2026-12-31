@@ -82,6 +82,16 @@ def test_status_without_service_is_unavailable(tmp_path, monkeypatch):
     assert status['configuration_mismatch'] is False
 
 
+def test_unchanged_status_is_not_published_again(tmp_path, monkeypatch):
+    manager, mount_root, publisher = make_manager(tmp_path, monkeypatch)
+    write_status(tmp_path / 'status.json', [mount_entry(mount_root)])
+
+    manager.poll_once()
+    manager.poll_once()
+
+    publisher.send.assert_called_once()
+
+
 def test_mounts_are_exposed_and_updates_are_debounced(tmp_path, monkeypatch):
     clock = FakeClock()
     updates = Mock()

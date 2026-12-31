@@ -137,9 +137,50 @@ def test_inactive_backend_does_not_publish_status(monkeypatch):
     publisher.reset_mock()
     backend._mpd_status_poll()
 
+    publisher.send.assert_not_called()
+
+
+def test_status_poll_publishes_only_changed_status(monkeypatch):
+    publisher = Mock()
+    monkeypatch.setattr(publishing, 'get_publisher', Mock(return_value=publisher))
+    backend = mpd_backend()
+    backend.mpd_status = {}
+    backend.mpd_client = SimpleNamespace(
+        status=sentinel.status,
+        currentsong=sentinel.current_song,
+    )
+    backend.mpd_retry_with_mutex = Mock(side_effect=[
+        {'state': 'play', 'elapsed': '1', 'song': '0',
+         'file': 'album/track.mp3'},
+        {},
+        {'state': 'play', 'elapsed': '1', 'song': '0',
+         'file': 'album/track.mp3'},
+        {},
+        {'state': 'play', 'elapsed': '2', 'song': '0',
+         'file': 'album/track.mp3'},
+        {},
+    ])
+    backend.current_folder_status = {}
+    backend.music_player_status = {'player_status': {}}
+    backend._active = True
+    backend._last_published_status = None
+
+    backend._mpd_status_poll()
+    backend._mpd_status_poll()
+
     publisher.send.assert_called_once_with(
         'playerstatus',
-        {'state': 'stop', 'provider': 'mpd'},
+        {'state': 'play', 'elapsed': '1', 'song': '0',
+         'file': 'album/track.mp3', 'provider': 'mpd'},
+    )
+
+    backend._mpd_status_poll()
+
+    assert publisher.send.call_count == 2
+    assert publisher.send.call_args.args == (
+        'playerstatus',
+        {'state': 'play', 'elapsed': '2', 'song': '0',
+         'file': 'album/track.mp3', 'provider': 'mpd'},
     )
 
 

@@ -365,6 +365,7 @@ class PlayerMPD:
         self.mpd_status = {}
         self._mpd_status_keys = set()
         self.mpd_status_poll_interval = 0.25
+        self._last_published_status = None
         self.mpd_lock = MpdLock(self.mpd_client, self.mpd_host, 6600)
         self.status_is_closing = False
         self._active = False
@@ -389,6 +390,7 @@ class PlayerMPD:
         self._active = active
         if active:
             self.mpd_status['provider'] = 'mpd'
+            self._last_published_status = dict(self.mpd_status)
             publishing.get_publisher().send('playerstatus', self.mpd_status)
 
     def decode_2nd_swipe_option(self):
@@ -463,7 +465,9 @@ class PlayerMPD:
             pass
         if self._active:
             self.mpd_status['provider'] = 'mpd'
-            publishing.get_publisher().send('playerstatus', self.mpd_status)
+            if self.mpd_status != self._last_published_status:
+                self._last_published_status = dict(self.mpd_status)
+                publishing.get_publisher().send('playerstatus', self.mpd_status)
 
     # MPD can play absolute paths but can find songs in its database only by relative path
     # This function aims to prepare the song_url accordingly

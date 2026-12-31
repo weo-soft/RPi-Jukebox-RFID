@@ -200,4 +200,46 @@ describe('initSockets', () => {
 
     cleanup();
   });
+
+  test('skips state updates whose payload did not change', () => {
+    const setState = vi.fn();
+    const cleanup = initSockets({
+      events: ['player'],
+      setState,
+    });
+    const socket = FakeWebSocket.instances[0];
+    socket.open();
+
+    socket.message({
+      type: 'event',
+      topic: 'player.status',
+      data: { state: 'stop' },
+    });
+    socket.message({
+      type: 'event',
+      topic: 'player.status',
+      data: { state: 'stop' },
+    });
+    expect(setState).toHaveBeenCalledTimes(1);
+
+    socket.message({
+      type: 'event',
+      topic: 'player.status',
+      data: { state: 'play' },
+    });
+    expect(setState).toHaveBeenCalledTimes(2);
+
+    socket.message({
+      type: 'revoke',
+      topic: 'player.status',
+    });
+    socket.message({
+      type: 'event',
+      topic: 'player.status',
+      data: { state: 'play' },
+    });
+    expect(setState).toHaveBeenCalledTimes(4);
+
+    cleanup();
+  });
 });

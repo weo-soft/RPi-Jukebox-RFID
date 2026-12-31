@@ -1702,6 +1702,7 @@ def test_status_publish_is_normalized_for_album_and_single(monkeypatch):
         mpd.mpd_status = {'file': STREAM_URL.format(item_id='track-1'),
                           'state': 'play', 'song': '0', 'elapsed': '1.5'}
         publisher.reset_mock()
+        backend._last_published_status = None
         backend._publish_status()
 
         sent = publisher.send.call_args[0][1]
@@ -1712,6 +1713,22 @@ def test_status_publish_is_normalized_for_album_and_single(monkeypatch):
         assert sent['album'] == 'Album One'
         assert sent['duration'] == '12'
         assert sent['state'] == 'play'
+
+
+def test_status_publish_skips_unchanged_payload(monkeypatch):
+    publisher = Mock()
+    monkeypatch.setattr(publishing, 'get_publisher', Mock(return_value=publisher))
+    backend = make_backend()
+    backend._active = True
+    backend._mpd.mpd_status = {'state': 'stop'}
+
+    backend._publish_status()
+    backend._publish_status()
+    assert publisher.send.call_count == 1
+
+    backend._mpd.mpd_status = {'state': 'play'}
+    backend._publish_status()
+    assert publisher.send.call_count == 2
 
 
 def test_playerstatus_masks_stream_url():

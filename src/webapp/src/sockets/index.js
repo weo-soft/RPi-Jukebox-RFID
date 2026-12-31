@@ -51,12 +51,13 @@ const dispatchEvent = (message) => {
     return;
   }
 
-  eventListeners.forEach(({ setState, events }) => {
+  eventListeners.forEach(({ setState, events, lastPayloads }) => {
     if (!events.some(subscription => topic.startsWith(subscription))) {
       return;
     }
 
     if (type === 'revoke') {
+      lastPayloads.delete(topic);
       setState(state => {
         const nextState = { ...state };
         delete nextState[topic];
@@ -64,6 +65,11 @@ const dispatchEvent = (message) => {
       });
     }
     else {
+      const payload = JSON.stringify(data);
+      if (lastPayloads.has(topic) && lastPayloads.get(topic) === payload) {
+        return;
+      }
+      lastPayloads.set(topic, payload);
       setState(state => ({ ...state, [topic]: data }));
     }
   });
@@ -122,7 +128,11 @@ function connectEventSocket() {
 
 const initSockets = ({ setState, events = [] }) => {
   const previousTopics = currentTopics();
-  const listener = { setState, events: [...events] };
+  const listener = {
+    setState,
+    events: [...events],
+    lastPayloads: new Map(),
+  };
   eventListeners.add(listener);
   const addedTopics = events.filter(topic => !previousTopics.has(topic));
 

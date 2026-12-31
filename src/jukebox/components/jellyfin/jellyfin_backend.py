@@ -158,6 +158,7 @@ class JellyfinBackend:
             daemon=True,
         )
         self._track_resolve_worker.start()
+        self._last_published_status = None
         self._status_timer = multitimer.GenericEndlessTimerClass(
             'jellyfin.timer_status', 0.25, self._publish_status)
         self._status_timer.start()
@@ -1215,6 +1216,7 @@ class JellyfinBackend:
     def set_active(self, active):
         self._active = active
         if active:
+            self._last_published_status = None
             self._publish_status()
         else:
             self._lock_watchdog()
@@ -1225,8 +1227,11 @@ class JellyfinBackend:
                 return
             mpd_status = dict(self._mpd.mpd_status)
             self._watchdog_tick(mpd_status)
-            publishing.get_publisher().send(
-                'playerstatus', self._normalize_status(mpd_status))
+            status = self._normalize_status(mpd_status)
+            if status == self._last_published_status:
+                return
+            self._last_published_status = status
+            publishing.get_publisher().send('playerstatus', status)
         except Exception as error:
             # Never let a failing status poll kill the endless timer worker
             # (the timer framework has no error handling around callbacks).

@@ -86,6 +86,7 @@ class UsbStorageManager:
         self._errors = []
         self._pending_paths = set()
         self._pending_deadline = None
+        self._last_published_status = None
 
     # -- lifecycle -----------------------------------------------------
 
@@ -277,10 +278,14 @@ class UsbStorageManager:
         return response
 
     def _publish(self, status):
+        if status == self._last_published_status:
+            return
         try:
             publishing.get_publisher().send(USB_STORAGE_TOPIC, status)
         except Exception:
             logger.debug('Could not publish USB storage status', exc_info=True)
+            return
+        self._last_published_status = status
 
 
 def configure_usb_storage(plugin_module_name, player_ctrl):
