@@ -863,9 +863,10 @@ class JellyfinBackend:
             return False
         status = getattr(self._mpd, 'mpd_status', None)
         state = status.get('state') if isinstance(status, dict) else None
-        if (state not in ('play', 'pause')
-                and self._read_playback_state() == 'stopped'):
+        if self._read_playback_state() == 'stopped':
             self._lock_watchdog()
+            if state in ('play', 'pause'):
+                self._mpd.stop()
         else:
             self._write_playback_state('playing')
         logger.info("Claiming the Jellyfin stream MPD restored after a restart")
@@ -1084,6 +1085,13 @@ class JellyfinBackend:
             if isinstance(file_url, str) else None)
         if item_id is None:
             if self._watchdog_key is not None:
+                if status.get('state') == 'stop':
+                    # MPD clears the current song when the queue ends. The
+                    # restored queue of a finished playlist is stopped, so
+                    # record the stopped intent instead of treating it as a
+                    # failed stream start after the next start.
+                    self._lock_watchdog()
+                    self._write_playback_state('stopped')
                 self._reset_watchdog_entry()
             return
         key = (
@@ -1292,6 +1300,9 @@ class JellyfinBackend:
     def stop_for_shutdown(self):
         """Stop MPD while keeping the last user-visible playback intent."""
         self._lock_watchdog()
+        state = getattr(self._mpd, 'mpd_status', None)
+        if isinstance(state, dict) and state.get('state') == 'stop':
+            self._write_playback_state('stopped')
         return self._mpd.stop()
 
     def play(self, pos=None):

@@ -141,10 +141,10 @@ def make_mpd():
     )
 
 
-def make_watchdog_backend():
+def make_watchdog_backend(playback_state_file=None):
     api = make_api()
     mpd = make_mpd()
-    backend = make_backend(api, mpd)
+    backend = make_backend(api, mpd, playback_state_file=playback_state_file)
     clock = FakeClock()
     backend._watchdog_clock = clock
     backend._active = True
@@ -1470,6 +1470,55 @@ def test_stop_for_shutdown_keeps_the_playback_state(tmp_path):
     assert backend._watchdog_locked is True
 
 
+@pytest.mark.parametrize('state', ['play', 'pause'])
+def test_stop_for_shutdown_keeps_playing_while_mpd_is_active(tmp_path, state):
+    state_file = tmp_path / 'playback_state.json'
+    backend = make_backend(playback_state_file=state_file)
+    backend.play()
+    backend._mpd.mpd_status = {'state': state}
+
+    backend.stop_for_shutdown()
+
+    assert json.loads(state_file.read_text(encoding='utf-8')) == {
+        'state': 'playing'}
+
+
+def test_stop_for_shutdown_records_stopped_when_mpd_is_stopped(tmp_path):
+    state_file = tmp_path / 'playback_state.json'
+    backend = make_backend(playback_state_file=state_file)
+    backend.play()
+    backend._mpd.mpd_status = {'state': 'stop'}
+
+    backend.stop_for_shutdown()
+
+    assert json.loads(state_file.read_text(encoding='utf-8')) == {
+        'state': 'stopped'}
+    assert backend._watchdog_locked is True
+
+
+@pytest.mark.parametrize('state', ['play', 'pause'])
+def test_restore_stops_mpd_when_the_saved_intent_is_stopped(
+        tmp_path, monkeypatch, state):
+    monkeypatch.setattr(jellyfin_backend, 'RESTORE_POLL_INTERVAL', 0.01)
+    state_file = tmp_path / 'playback_state.json'
+    state_file.write_text(json.dumps({'state': 'stopped'}), encoding='utf-8')
+    api = make_api()
+    mpd = make_mpd()
+    mpd.mpd_status = {
+        'file': STREAM_URL.format(item_id='track-1'),
+        'state': state,
+        'song': '0',
+    }
+    backend = make_backend(api, mpd, playback_state_file=state_file)
+    adopted = threading.Event()
+
+    backend.start_restore(adopted.set)
+
+    assert adopted.wait(5.0)
+    assert backend._watchdog_locked is True
+    mpd.stop.assert_called_once_with()
+
+
 def test_restore_does_not_claim_playback_started_in_this_process(
         monkeypatch):
     monkeypatch.setattr(jellyfin_backend, 'RESTORE_POLL_INTERVAL', 0.01)
@@ -1984,6 +2033,35 @@ def test_watchdog_ignores_normal_completion_and_single_end():
 
     mpd.play.assert_not_called()
     mpd.stop.assert_not_called()
+
+
+def test_natural_playlist_end_persists_stopped_playback(tmp_path):
+    state_file = tmp_path / 'playback_state.json'
+    backend, mpd, clock = make_watchdog_backend(state_file)
+    backend._watchdog_tick(watchdog_status())
+    clock.advance(1.0)
+    backend._watchdog_tick({'state': 'stop'})
+
+    assert json.loads(state_file.read_text(encoding='utf-8')) == {
+        'state': 'stopped'}
+    assert backend._watchdog_locked is True
+
+    clock.advance(100.0)
+    backend._watchdog_tick({'state': 'stop'})
+    mpd.play.assert_not_called()
+
+
+def test_playback_intent_stays_playing_while_the_queue_continues(tmp_path):
+    state_file = tmp_path / 'playback_state.json'
+    backend, mpd, clock = make_watchdog_backend(state_file)
+    backend.play()
+    backend._watchdog_tick(watchdog_status(song='0', playlistlength='2'))
+    backend._watchdog_tick(watchdog_status(
+        item_id='track-2', song='1', playlistlength='2'))
+
+    assert json.loads(state_file.read_text(encoding='utf-8')) == {
+        'state': 'playing'}
+    assert backend._watchdog_locked is False
 
 
 def test_watchdog_does_not_retry_a_paused_stream():
