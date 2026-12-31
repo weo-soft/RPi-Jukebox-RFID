@@ -125,7 +125,7 @@ The command line clients `run_rpc_tool.py`, `run_publicity_sniffer.py` and
 `pbc` use the same endpoints.
 
 The library item lists are paginated in the browser. The configured default is
-`webapp.library_page_size` (default 100); a device can store
+`webapp.library_page_size` (default 25); a device can store
 `libraryPageSize` in `localStorage`. Only the visible page mounts album rows, so
 only those rows request covers.
 

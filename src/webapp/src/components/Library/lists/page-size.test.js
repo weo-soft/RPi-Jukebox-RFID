@@ -43,3 +43,7 @@ test('the local choice wins over the configured default', () => {
   expect(resolveLibraryPageSize(1000, 50)).toBe(50);
   expect(resolveLibraryPageSize(null, null)).toBe(DEFAULT_LIBRARY_PAGE_SIZE);
 });
+
+test('the default page size keeps the row render short', () => {
+  expect(DEFAULT_LIBRARY_PAGE_SIZE).toBe(25);
+});

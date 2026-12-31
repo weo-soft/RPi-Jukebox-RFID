@@ -1,7 +1,9 @@
 # Library Pagination
 
 The library renders its album and other cover-bearing item lists in pages, so a
-large collection does not load every cover at once. The default is 100 entries per page.
+large collection does not load every cover at once. The default is 25 entries
+per page. A page mounts all of its rows at once, so larger page sizes take
+longer to render and make page changes feel slower on a touchscreen.
 
 ## Changing the Page Size for One Device
 
@@ -20,6 +22,6 @@ library overrides this default.
 
 The default lives in `jukebox.yaml` under `webapp`:
 
-- `library_page_size` (default `100`)
+- `library_page_size` (default `25`)
 
 Supported values are 25, 50, 100, 200 and 500.

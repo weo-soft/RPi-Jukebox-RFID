@@ -217,7 +217,7 @@ export async function mockBackend(
     cachedCardId,
     coverGate,
     failRpc = false,
-    libraryPageSize = 100,
+    libraryPageSize = 25,
     navigationVisibleGlobal = false,
     navigationVisibleKioskSeed = false,
     providerAlbums,

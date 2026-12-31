@@ -119,7 +119,7 @@ def get_app_settings():
     navigation_visible_kiosk_seed = cfg.setndefault(
         'webapp', 'navigation_visible_kiosk_seed', value=False
     )
-    library_page_size = cfg.setndefault('webapp', 'library_page_size', value=100)
+    library_page_size = cfg.setndefault('webapp', 'library_page_size', value=25)
 
     return {
         'show_covers': show_covers,

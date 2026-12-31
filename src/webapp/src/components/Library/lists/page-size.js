@@ -4,7 +4,7 @@
  */
 const LIBRARY_PAGE_SIZE_KEY = 'libraryPageSize';
 const LIBRARY_PAGE_SIZES = [25, 50, 100, 200, 500];
-const DEFAULT_LIBRARY_PAGE_SIZE = 100;
+const DEFAULT_LIBRARY_PAGE_SIZE = 25;
 
 const isLibraryPageSize = value => (
   LIBRARY_PAGE_SIZES.includes(Number(value))
