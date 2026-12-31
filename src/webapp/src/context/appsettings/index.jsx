@@ -3,22 +3,35 @@ import { useEffect, useState } from 'react';
 import AppSettingsContext from './context';
 import request from '../../utils/request';
 
-const AppSettingsProvider = ({ children }) => {
+const AppSettingsProvider = ({ children, retryDelayMs = 2000 }) => {
   const [isLoaded, setIsLoaded] = useState(false);
   const [settings, setSettings] = useState({});
 
   useEffect(() => {
+    let cancelled = false;
+    let timer = null;
+
     const loadAppSettings = async () => {
       const { result, error } = await request('getAppSettings');
-      if(result) setSettings(result);
-      if(error) {
+      if (cancelled) return;
+
+      if (result) {
+        setSettings(result);
+        setIsLoaded(true);
+        return;
+      }
+      if (error) {
         console.error('Error loading AppSettings');
       }
-      setIsLoaded(true);
-    }
+      timer = setTimeout(loadAppSettings, retryDelayMs);
+    };
 
     loadAppSettings();
-  }, []);
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [retryDelayMs]);
 
   const context = {
     isLoaded,
