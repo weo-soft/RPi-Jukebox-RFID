@@ -439,3 +439,16 @@ def test_used_bytes_counts_playable_files_only(tmp_path):
     _create_final_file(store, 'track-2', b'x' * 30)
     store.set_track_state('track-2', 'stale')
     assert store.used_bytes() == 130
+
+
+def test_used_bytes_uses_the_index_without_file_lookup(tmp_path, monkeypatch):
+    store = OfflineStore(tmp_path / 'offline', host=HOST, user_id=USER_ID)
+    store.upsert_track('track-1', 'album-1', _track('track-1'))
+    store.mark_track_complete(
+        'track-1', 'track-1.mp3', 'audio/mpeg', 123)
+
+    def fail_lookup(*_args, **_kwargs):
+        raise AssertionError('the file index must not be consulted')
+
+    monkeypatch.setattr(store, '_find_final_file', fail_lookup)
+    assert store.used_bytes() == 123

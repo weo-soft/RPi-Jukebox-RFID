@@ -789,16 +789,25 @@ class OfflineStore:
 
     def used_bytes(self):
         """Return the bytes of all playable final files."""
-        total = 0
-        for track in self.list_tracks(states=PLAYABLE_STATES):
-            path = self._find_final_file(track['track_id'], track['file_name'])
+        with self._lock:
+            with self._db() as connection:
+                row = connection.execute(
+                    'SELECT COALESCE(SUM(size_bytes), 0) AS total '
+                    'FROM tracks WHERE state IN (?, ?)',
+                    PLAYABLE_STATES).fetchone()
+                missing = connection.execute(
+                    'SELECT track_id, file_name FROM tracks '
+                    'WHERE state IN (?, ?) AND size_bytes IS NULL',
+                    PLAYABLE_STATES).fetchall()
+        total = int(row['total'] or 0)
+        for track in missing:
+            path = self._find_final_file(
+                track['track_id'], track['file_name'])
             if path is not None and path.is_file():
                 try:
                     total += path.stat().st_size
                 except OSError:
                     continue
-            elif track.get('size_bytes'):
-                total += int(track['size_bytes'])
         return total
 
     # ------------------------------------------------------------------
