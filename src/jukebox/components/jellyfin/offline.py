@@ -621,6 +621,15 @@ class JellyfinOffline:
                 return []
             return self._store.list_tracks(album_id=album_id, states=states)
 
+    def list_track_state_rows(self, album_id=None):
+        """Return track state rows when the storage is usable."""
+        with self._lock:
+            if not self._storage_available or self._store is None:
+                return []
+            if not self._store.identity_ok:
+                return []
+            return self._store.list_track_state_rows(album_id=album_id)
+
     def album_state(self, album_id):
         """Return the aggregated offline state of an album."""
         tracks = self.list_tracks(album_id=album_id)
@@ -643,16 +652,8 @@ class JellyfinOffline:
 
     def album_offline_fields(self, album_id, can_download=None):
         """Return the additive offline fields of a library album."""
-        tracks = self.list_tracks(album_id=album_id)
-        used = 0
-        for track in tracks:
-            path = self._store._find_final_file(
-                track['track_id'], track['file_name']) if self._store else None
-            if path is not None and path.is_file():
-                try:
-                    used += path.stat().st_size
-                except OSError:
-                    continue
+        tracks = self.list_track_state_rows(album_id=album_id)
+        used = self._album_track_bytes(tracks)
         album = self.get_album(album_id)
         return {
             'offline_state': self._album_offline_state(tracks, album),
@@ -661,6 +662,65 @@ class JellyfinOffline:
                 self._can_download if can_download is None
                 else can_download),
         }
+
+    def album_offline_field_map(self, album_ids=None, can_download=None):
+        """Return the additive offline fields for library albums."""
+        requested = None
+        if album_ids is not None:
+            requested = {str(album_id) for album_id in album_ids}
+        value = self._can_download if can_download is None else can_download
+        result = {
+            album_id: {
+                'offline_state': 'none',
+                'offline_bytes': 0,
+                'can_download': value,
+            }
+            for album_id in (requested or ())
+        }
+        with self._lock:
+            store = self._store
+            if not self._storage_available or store is None:
+                return result
+            if not store.identity_ok:
+                return result
+            tracks = store.list_track_state_rows()
+            albums = {
+                str(album['album_id']): album
+                for album in store.list_albums()
+            }
+        tracks_by_album = {}
+        for track in tracks:
+            album_id = str(track.get('album_id') or '')
+            if requested is not None and album_id not in requested:
+                continue
+            tracks_by_album.setdefault(album_id, []).append(track)
+        for album_id, album_tracks in tracks_by_album.items():
+            result[album_id] = {
+                'offline_state': self._album_offline_state(
+                    album_tracks, albums.get(album_id)),
+                'offline_bytes': self._album_track_bytes(
+                    album_tracks, store),
+                'can_download': value,
+            }
+        return result
+
+    def _album_track_bytes(self, tracks, store=None):
+        """Sum the stored final file sizes, with a filesystem fallback."""
+        store = store or self._store
+        used = 0
+        for track in tracks:
+            size = track.get('size_bytes')
+            if size is not None and track.get('file_name'):
+                used += int(size)
+                continue
+            path = store._find_final_file(
+                track['track_id'], track.get('file_name')) if store else None
+            if path is not None and path.is_file():
+                try:
+                    used += path.stat().st_size
+                except OSError:
+                    continue
+        return used
 
     def track_offline_fields(self, track_id, can_download=None):
         """Return the additive offline fields of a library track."""

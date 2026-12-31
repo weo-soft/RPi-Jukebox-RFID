@@ -266,8 +266,13 @@ class JellyfinBackend:
     def list_library_items(self, content_types=None):
         if content_types is not None and 'album' not in content_types:
             return []
+        albums = self._all_albums()
+        offline_fields = {}
+        if self._offline is not None:
+            offline_fields = self._offline.album_offline_field_map(
+                [album.get('Id') for album in albums if album.get('Id')])
         items = []
-        for album in self._all_albums():
+        for album in albums:
             album_id = album.get('Id')
             if not album_id:
                 continue
@@ -281,7 +286,7 @@ class JellyfinBackend:
                 'album': album.get('Name', ''),
                 'cover_url': cover.url if cover.state == 'ready' else None,
             }
-            item.update(self._album_offline_fields(album_id))
+            item.update(offline_fields.get(str(album_id), {}))
             items.append(item)
         return items
 
@@ -299,11 +304,6 @@ class JellyfinBackend:
                 known.add(str(album['Id']))
                 albums.append(album)
         return albums
-
-    def _album_offline_fields(self, album_id):
-        if self._offline is None:
-            return {}
-        return self._offline.album_offline_fields(album_id)
 
     def _track_offline_fields(self, track_id, item=None):
         if self._offline is None:

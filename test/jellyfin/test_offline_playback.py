@@ -336,6 +336,23 @@ def test_list_library_items_marks_partial_album(make_env):
     assert album['offline_bytes'] == 5
 
 
+def test_list_library_items_reads_offline_sizes_from_the_index(
+        make_env, monkeypatch):
+    backend, _api, _mpd, _manager, store = make_env(
+        album_track_ids=('track-1',), complete=('track-1',))
+    backend._catalog_cache = []
+    backend._catalog_cache_ts = time.monotonic()
+
+    def fail_lookup(*_args, **_kwargs):
+        raise AssertionError('the file index must not be consulted')
+
+    monkeypatch.setattr(store, '_find_final_file', fail_lookup)
+    album = backend.list_library_items(['album'])[0]
+
+    assert album['offline_state'] == 'complete'
+    assert album['offline_bytes'] == 5
+
+
 def test_list_songs_full_offline_uses_store(make_env):
     backend, api, _mpd, _manager, _store = make_env()
     api.sever_offline = True

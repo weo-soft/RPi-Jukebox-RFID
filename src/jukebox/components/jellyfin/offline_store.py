@@ -650,6 +650,21 @@ class OfflineStore:
             tracks.append(track)
         return tracks
 
+    def list_track_state_rows(self, album_id=None):
+        """Return track state rows without decoding their metadata."""
+        query = (
+            'SELECT track_id, album_id, state, size_bytes, file_name '
+            'FROM tracks')
+        params = []
+        if album_id is not None:
+            query += ' WHERE album_id = ?'
+            params.append(str(album_id))
+        query += ' ORDER BY rowid'
+        with self._lock:
+            with self._db() as connection:
+                rows = connection.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
     def set_track_state(self, track_id, state, error=None, **fields):
         """Set a track state and optionally additional columns."""
         if state not in TRACK_STATES:
